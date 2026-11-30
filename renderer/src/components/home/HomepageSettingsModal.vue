@@ -95,6 +95,12 @@ const draftSettings = reactive<AppSettings>({
   ...DEFAULT_ASSISTANT_EXECUTION_SETTINGS
 })
 const draftTheme = ref<ThemeName>('ocean')
+const assistantExecutionSummary = computed(() => {
+  const limits = normalizeAssistantExecutionSettings(draftSettings)
+  const read = limits.assistantMaxReadToolCalls > 0 ? `${limits.assistantMaxReadToolCalls} 次` : '不限次'
+  const search = limits.assistantMaxSearchToolCalls > 0 ? `${limits.assistantMaxSearchToolCalls} 次` : '不限次'
+  return `每次最多 ${limits.assistantMaxSteps} 轮 · 读取${read} · 搜索${search} · 暂存不限次`
+})
 const editingProfileId = ref<string>('')
 const draggedMenuId = ref<WorkbenchMenuId | null>(null)
 const dragTargetMenuId = ref<WorkbenchMenuId | null>(null)
@@ -802,7 +808,7 @@ async function saveSettings(): Promise<void> {
             <summary>
               <span class="advanced-settings-label">
                 <strong>助手执行上限</strong>
-                <span>全局与章节助手共用</span>
+                <span>{{ assistantExecutionSummary }}</span>
               </span>
               <span class="advanced-settings-toggle">
                 <span class="advanced-settings-expand">展开</span>
@@ -840,7 +846,8 @@ async function saveSettings(): Promise<void> {
                   />
                 </n-form-item>
               </div>
-              <p class="advanced-settings-hint">默认最多运行 16 轮工具推理，读取和搜索不单独限次，仍受推理轮数约束。设置对所有接口配置共用，下一次发送生效。</p>
+              <p class="advanced-settings-hint">全局与章节助手共用。默认每次发送最多运行 {{ DEFAULT_ASSISTANT_EXECUTION_SETTINGS.assistantMaxSteps }} 轮工具推理，读取、搜索和暂存变更不单独限次；暂存内容由你统一审阅，不再限制为 2 项或 5 项。设置对所有接口配置共用，保存后下一次发送生效。</p>
+              <p class="advanced-settings-hint">“轮数”是一次发送中模型调用工具并根据结果继续推理的轮数，一轮可以调用多个工具，不是只能修改同等数量的内容。次数预算按每次发送重新计算；读取、搜索和暂存仍受总轮数约束。</p>
               <p class="advanced-settings-hint">一次发送可能包含多次 API 请求；每轮工具结果通常需要再次请求模型，最终整理和异常重试也可能额外请求。提高上限可减少手动续问，但不会把多轮合并为一次计费，也不控制模型思考长度；按次计费时可适当降低轮数，并明确本次需要读取的资料范围。</p>
             </div>
           </details>

@@ -106,6 +106,24 @@ export type TurnStatus =
   | 'canceled'
   | 'error'
 
+/** 批量修改的目标清单；完成状态仅由实际暂存记录核验。 */
+export interface AssistantTaskStep {
+  id: string
+  title: string
+  kind: StagedChangeKind
+  action: StagedChangeAction
+  entityId?: string
+  entityTitle?: string
+  status: 'pending' | 'staged'
+  changeIds: string[]
+}
+
+export interface AssistantTaskCheckpoint {
+  goal: string
+  turnIds: string[]
+  steps: AssistantTaskStep[]
+}
+
 /**
  * Turn 内的流式事件。所有事件以追加方式持久化到 assistant_events 表，
  * 保证刷新/重连后可 replay 恢复完整对话。
@@ -118,6 +136,7 @@ export type TurnEvent =
   | { kind: 'staged_change'; seq: number; changeId: string; toolUseId?: string }
   | { kind: 'staged_change_updated'; seq: number; changeId: string; status: StagedChangeStatus }
   | { kind: 'agent_status'; seq: number; message: string }
+  | { kind: 'task_checkpoint'; seq: number; checkpoint: AssistantTaskCheckpoint }
   | { kind: 'skill_plan'; seq: number; mode: SkillUseMode; items: SkillExecutionReceiptItem[] }
   | { kind: 'user_input_requested'; seq: number; request: SkillUserInputRequest }
   | { kind: 'user_input_answered'; seq: number; requestId: string; answers: Record<string, string>; responseTurnId: string }

@@ -12,6 +12,7 @@
 
 import type {
   AssistantSession,
+  AssistantTaskCheckpoint,
   AssistantEventPush,
   SurfaceDefinition,
   TurnAttachment,
@@ -40,6 +41,7 @@ import type { StagedChangesStore } from './staged-changes-store'
 import { formatUnknownError } from '../error-message'
 import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
 import { createSkillInteractionTools } from './skill-interaction'
+import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
 
 export interface AgentLoopRunOptions {
   session: AssistantSession
@@ -72,6 +74,7 @@ export interface AgentLoopRunOptions {
    */
   onTurnCreated?: (turnId: string) => void
   skillPlan?: { mode: SkillUseMode; items: SkillExecutionReceiptItem[] }
+  resumeTask?: AssistantTaskCheckpoint
 }
 
 export interface AgentLoopRunResult {
@@ -83,6 +86,7 @@ export interface AgentLoopRunResult {
   agentIterations: number
   error?: string
   waitingForUser?: boolean
+  taskCheckpoint?: AssistantTaskCheckpoint
 }
 
 /** 向渲染进程推送 TurnEvent 的回调（IPC 层实现）。 */
@@ -298,6 +302,16 @@ export class AgentLoopCore {
 
     // 补生成沿用本轮工具和权限，并携带实际工具结果，避免丢失刚读到的目标信息。
     const observations: string[] = []
+    const taskTurnIds = [...new Set([...(options.resumeTask?.turnIds ?? []), turnId])]
+    const taskChanges = () => this.staged.list({}, sessionId).filter((change) => taskTurnIds.includes(change.turnId))
+    const task = new TaskCheckpoint(
+      options.resumeTask?.goal ?? options.turnInput.userMessage,
+      taskChanges,
+      (checkpoint) => this.dispatch(sessionId, turnId, { kind: 'task_checkpoint', seq: 0, checkpoint }),
+      taskTurnIds,
+      options.resumeTask
+    )
+    const taskTools = availableTools.some((tool) => tool.definition.name.startsWith('stage_')) ? [task.tool()] : []
     let pendingQuestion: SkillUserInputRequest | undefined
     const skillItems = new Map((options.skillPlan?.items ?? []).map((item) => [item.id, { ...item }]))
     const workflowSteps = new Map((options.turnInput.workflowSteps ?? []).map((step) => [`${step.skillId}:${step.id}`, step]))
@@ -315,12 +329,13 @@ export class AgentLoopCore {
           }
         })
       : []
-    const tools = [...availableTools, ...interactionTools].map((tool): Tool => ({
+    const tools = [...availableTools, ...interactionTools, ...taskTools].map((tool): Tool => ({
       ...tool,
       handler: async (args, ctx) => {
         ctx.signal.throwIfAborted()
         if (pendingQuestion) return { content: '流程已暂停，必须等待用户回答后才能执行后续步骤。', isError: true }
         const result = await tool.handler(args, ctx)
+        if (tool.definition.name.startsWith('stage_')) task.publish()
         if (tool.definition.name === 'skill_load' && !result.isError && result.loadedSkill && options.skillPlan?.mode !== 'off') {
           const { id, name } = result.loadedSkill
           if (skillItems.get(id)?.state !== 'loaded') {
@@ -346,9 +361,10 @@ export class AgentLoopCore {
 
     try {
       if (options.signal.aborted) throw new Error('aborted')
+      task.publish()
       const params: RunAgentParams = {
         settings: options.settings,
-        systemPrompt: options.systemPrompt,
+        systemPrompt: [options.systemPrompt, options.resumeTask ? `【恢复中的任务】\n${formatTaskCheckpoint(task.snapshot())}` : ''].filter(Boolean).join('\n\n'),
         userPrompt: formatTurnPromptWithDocuments(options.turnInput.userMessage, fileAttachments),
         imageAttachments,
         tools,
@@ -372,24 +388,35 @@ export class AgentLoopCore {
         toolCalls.push(...result.toolCalls)
       }
 
-      // 不凭模型文字判断暂存成功。没有本轮记录且声称已暂存时，最多自动补生成一次。
+      // 按真实清单和暂存记录核验，在剩余轮数内最多补齐一次。
       // 已拒绝/已写回的记录也算实际产出，避免用户处理后被自动重新创建。
-      if (!pendingQuestion && this.staged.list({ turnId }, sessionId).length === 0
-        && claimsStagedChanges(finalText)) {
+      const missingStaging = taskChanges().length === 0 && claimsStagedChanges(finalText)
+      const hasPendingTask = task.snapshot().steps.some((step) => step.status === 'pending')
+      const remainingSteps = Math.max(0, (params.maxSteps ?? 8) - agentIterations)
+      if (!pendingQuestion && (missingStaging || hasPendingTask) && remainingSteps > 0) {
         if (!tools.some((tool) => tool.definition.name.startsWith('stage_'))) {
           throw new Error('当前场景没有可用的暂存工具，本轮没有实际生成暂存变更。')
         }
-        stream.handlers.onAgentStatus('未检测到实际暂存内容，正在自动补生成…', 1, params.maxSteps ?? 8)
-        const notice = '\n\n【暂存核验】刚才的回复没有对应暂存记录，正在自动补生成。\n\n'
+        stream.handlers.onAgentStatus('正在核验并补齐未完成的暂存修改…', agentIterations + 1, params.maxSteps ?? 8)
+        const recoveryInstruction = hasPendingTask
+          ? `【任务完成度核验】\n${formatTaskCheckpoint(task.snapshot())}\n请在剩余 ${remainingSteps} 轮内继续完成未完成目标；不要重做已暂存内容。工具失败时修正参数或如实说明阻塞原因。如果用户仅要求讨论、建议或已撤回修改要求，不要擅自写入或强行完成清单。`
+          : STAGING_RECOVERY_INSTRUCTION
+        const notice = hasPendingTask
+          ? '\n\n【任务核验】目标清单仍有未完成项，正在当前请求内继续处理。\n\n'
+          : '\n\n【暂存核验】刚才的回复没有对应暂存记录，正在自动补生成。\n\n'
         stream.handlers.onTextDelta(notice)
         const traceCount = toolCalls.length
         const recovery = await this.runAgentImpl({
           ...params,
-          systemPrompt: `${params.systemPrompt}\n\n${STAGING_RECOVERY_INSTRUCTION}`,
-          userPrompt: `${params.userPrompt}\n\n【上一轮答复（尚未实际暂存）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${STAGING_RECOVERY_INSTRUCTION}`
+          maxSteps: remainingSteps,
+          systemPrompt: `${params.systemPrompt}\n\n${recoveryInstruction}`,
+          userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
         if (options.signal.aborted) throw new Error('aborted')
-        finalText += notice + recovery.finalText
+        const recoveryQuestion = pendingQuestion as SkillUserInputRequest | undefined
+        finalText += notice + (recoveryQuestion
+          ? `流程已暂停，请完成「${recoveryQuestion.step}」中的选择，提交后将继续执行。`
+          : recovery.finalText)
         agentIterations += recovery.iterations
         if (toolCalls.length === traceCount) toolCalls.push(...recovery.toolCalls)
         if (recovery.usage) {
@@ -400,10 +427,20 @@ export class AgentLoopCore {
           usage = total
         }
         result = recovery
-        if (!recovery.finalText.trim()) throw new Error('自动补生成未返回可见回复，请检查暂存列表后重试。')
-        if (this.staged.list({ turnId }, sessionId).length === 0 && claimsStagedChanges(recovery.finalText)) {
+        if (!recoveryQuestion && !recovery.finalText.trim()) throw new Error('自动补生成未返回可见回复，请检查暂存列表后重试。')
+        if (!recoveryQuestion && taskChanges().length === 0 && claimsStagedChanges(recovery.finalText)) {
           throw new Error('本轮未生成任何暂存变更。自动补生成后模型仍声称已暂存，但系统未找到实际记录，请重试；本轮没有内容可供写回。')
         }
+      }
+      task.publish()
+      const checkpoint = task.snapshot()
+      const pendingSteps = checkpoint.steps.filter((step) => step.status === 'pending')
+      if (!pendingQuestion && pendingSteps.length > 0) {
+        const notice = `\n\n【任务核验】实际已暂存 ${checkpoint.steps.length - pendingSteps.length}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
+        finalText += notice
+        stream.handlers.onTextDelta(notice)
+      } else if (!pendingQuestion && missingStaging && remainingSteps === 0) {
+        throw new Error(`本次 ${params.maxSteps} 轮工具推理预算已用尽，但没有实际生成暂存变更；不能将本轮视为修改完成。请检查暂存区后继续。`)
       }
       // 若模型未产出任何可见文本，拒绝静默 done——转成 error 并附带诊断信息，
       // 便于定位到 provider/model 层的兼容问题（如中转站不吐流式正文、
@@ -462,7 +499,8 @@ export class AgentLoopCore {
       toolCalls,
       agentIterations,
       error: errorMessage,
-      waitingForUser: Boolean(pendingQuestion)
+      waitingForUser: Boolean(pendingQuestion),
+      taskCheckpoint: task.snapshot().steps.length > 0 ? task.snapshot() : undefined
     }
   }
 }

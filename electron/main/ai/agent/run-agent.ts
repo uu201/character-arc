@@ -341,7 +341,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
   // 步数耗尽且收尾后仍无有效正文：显式报错，不再静默返回空让上层显示兜底语。
   if (!fullText.trim() && finishReason === 'tool-calls') {
     throw new Error(
-      `Agent 在 ${maxSteps} 步内未能产出最终答案（工具调用次数达上限）。请简化请求，或在设置中提高步数上限后重试。`
+      `本次工具推理未产出最终答案（已运行 ${stepCount} 轮，轮数上限 ${maxSteps} 轮）。轮数不等于工具调用次数或暂存变更数量；如需更多轮数，可在设置的“助手执行上限”中调整。`
     )
   }
 

@@ -117,6 +117,7 @@ export interface UseAssistantOptions {
 }
 
 export interface AssistantSendOptions {
+  resumeOfTurnId?: string
   userInputResponse?: SkillUserInputResponse
   intentHint?: string
   attachments?: TurnAttachment[]
@@ -428,13 +429,18 @@ export function useAssistant(options: UseAssistantOptions) {
           appendStaged(evt.changeId, evt.seq)
           break
         case 'resumable':
-          if (options.surface.scope === 'project') break
           resumable = {
             label: evt.label,
             prompt: evt.prompt,
             reason: evt.reason
           }
           break
+        case 'task_checkpoint': {
+          const steps = evt.checkpoint.steps
+          const stagedCount = steps.filter((step) => step.status === 'staged').length
+          activityText = `任务进度：已暂存 ${stagedCount}/${steps.length} 项`
+          break
+        }
         case 'agent_status': {
           const last = flowBlocks[flowBlocks.length - 1]
           if (last?.kind === 'commands') forceNewCommandBlock = true
@@ -1060,6 +1066,7 @@ export function useAssistant(options: UseAssistantOptions) {
         scopeRef: options.scopeRef?.(),
         userMessage: trimmedText,
         intentHint: sendOptions.intentHint,
+        resumeOfTurnId: sendOptions.resumeOfTurnId,
         attachments: outgoingAttachments,
         skillPolicy: skillPolicy.value,
         userInputResponse: sendOptions.userInputResponse
@@ -1092,9 +1099,10 @@ export function useAssistant(options: UseAssistantOptions) {
     await sendText(composerValue.value, sendOptions)
   }
 
-  async function continueWithPrompt(prompt: string): Promise<void> {
+  async function continueWithPrompt(prompt: string, turnId?: string): Promise<void> {
     await sendText(prompt, {
-      intentHint: `assistant-v2:continue`
+      intentHint: `assistant-v2:continue`,
+      resumeOfTurnId: turnId
     })
   }
 

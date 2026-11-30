@@ -12,12 +12,15 @@ import type {
 import type { ContextProvider } from '../context-builder'
 import type { ConversationManager } from '../conversation-manager'
 import { makeSlice } from './shared'
+import { formatTaskCheckpoint, readTaskCheckpoint } from '../task-checkpoint'
 
 const MAX_TURNS = 24
 const MSG_LIMIT = 1600
 
 function trim(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}…` : text
+  if (text.length <= limit) return text
+  const head = Math.floor(limit / 2)
+  return `${text.slice(0, head)}\n…（中间已省略）…\n${text.slice(-head)}`
 }
 
 export function makeRecentMessagesProvider(
@@ -30,20 +33,29 @@ export function makeRecentMessagesProvider(
     async build(request: ContextBuildRequest): Promise<ContextSlice | null> {
       const cm = await getConversation()
       const turns = cm.listTurns(request.sessionId)
-      // 排除当前正在执行的 turn（status='streaming'），只保留 done 状态的历史
+      // 失败/取消轮次同样保留，但明确标为中断，不能把部分答复当成成功结果。
       const history = turns
-        .filter((t) => t.status === 'done')
+        .filter((t) => t.status !== 'streaming')
         .slice(-MAX_TURNS)
       if (history.length === 0) return null
 
       const lines: string[] = []
-      for (const turn of history) {
-        lines.push(`**用户**：${trim(turn.userMessage, MSG_LIMIT)}`)
+      for (const [index, turn] of history.entries()) {
+        const limit = index >= history.length - 4 ? 6000 : MSG_LIMIT
+        lines.push(`**用户**（turn_id=${turn.id}）：${trim(turn.userMessage, limit)}`)
+        if (turn.status !== 'done') lines.push(`【此轮${turn.status === 'canceled' ? '已取消/中断' : '执行失败'}；以下内容可能不完整，不能视为任务已完成。】`)
         if (turn.assistantMessage) {
-          lines.push(`**助理**：${trim(turn.assistantMessage, MSG_LIMIT)}`)
+          lines.push(`**助理**：${trim(turn.assistantMessage, limit)}`)
         }
         lines.push('')
       }
+      // 检查点独立于长回复保留；续问不再依靠模型从截断正文中猜测目标和进度。
+      let checkpoint
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        checkpoint = readTaskCheckpoint(cm.listEvents(history[index].id))
+        if (checkpoint) break
+      }
+      if (checkpoint) lines.unshift(`【最近任务检查点（历史进度；资料内容需按最新版本核对）】\n${formatTaskCheckpoint(checkpoint)}\n`)
 
       return makeSlice(
         'recent-messages',

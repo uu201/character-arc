@@ -10,11 +10,9 @@ export interface AssistantRuntimePlan {
   contextProviders: ContextProviderId[]
   maxReadToolCalls: number
   maxSearchToolCalls: number
-  maxStageChanges: number
   defaultReadLimit: number
   allowFullChapterRead: boolean
   allowFullProjectModuleRead: boolean
-  enforceToolBudgets: boolean
   requiresBatching: boolean
   continuationLabel: string
   continuationPrompt: string
@@ -69,8 +67,7 @@ export function createRuntimePlan(params: {
 }): AssistantRuntimePlan {
   const limits = normalizeAssistantExecutionSettings(params.settings)
   const intent = resolveIntent(params.request, params.surface)
-  const enforceToolBudgets = params.surface.scope !== 'project'
-  const requiresBatching = enforceToolBudgets && shouldBatch(params.request.userMessage, intent)
+  const requiresBatching = params.surface.scope !== 'project' && shouldBatch(params.request.userMessage, intent)
   const isChapterSurface = params.surface.scope === 'chapter' || params.surface.scope === 'selection'
   const isEdit = intent === 'edit'
 
@@ -86,15 +83,13 @@ export function createRuntimePlan(params: {
     contextProviders: resolveContextProviders(intent, params.surface),
     maxReadToolCalls: limits.assistantMaxReadToolCalls,
     maxSearchToolCalls: limits.assistantMaxSearchToolCalls,
-    maxStageChanges: intent === 'ingest' || intent === 'correct' || isEdit ? 5 : 2,
     defaultReadLimit: requiresBatching ? 5 : 3,
     allowFullChapterRead: isEdit || params.surface.scope === 'selection' || params.surface.scope === 'project',
     allowFullProjectModuleRead: false,
-    enforceToolBudgets,
     requiresBatching,
     continuationLabel: requiresBatching ? '继续分析下一批' : '继续补充证据',
     continuationPrompt: buildContinuationPrompt(intent),
-    guidance: buildGuidance(intent, requiresBatching, enforceToolBudgets, limits) + vagueEditNote
+    guidance: buildGuidance(intent, requiresBatching, limits) + vagueEditNote
   }
 }
 
@@ -173,18 +168,16 @@ function buildContinuationPrompt(intent: AssistantPlanIntent): string {
 function buildGuidance(
   intent: AssistantPlanIntent,
   requiresBatching: boolean,
-  enforceToolBudgets: boolean,
   limits: Required<AssistantExecutionSettings>
 ): string {
-  const executionMode = !enforceToolBudgets
-    ? '项目级助手不设置暂存次数预算；请在当前请求内按需完成任务，证据充分后停止读取。'
-    : requiresBatching
-    ? '本次任务可分段分析并在当前请求内连续推进；仅在暂存达到上限或缺少用户决策时提示继续。'
-    : '本次按轻量任务处理：证据足够后立即停止读取。'
+  const executionMode = requiresBatching
+    ? '本次任务可分段分析并在当前请求内连续推进；不要因分段而要求用户另发消息。'
+    : '请在当前请求内按需完成任务，证据充分后停止读取。'
   return [
     executionMode,
     `识别意图：${intent}。`,
     `本次模型最多运行 ${limits.assistantMaxSteps} 轮；读取${limits.assistantMaxReadToolCalls > 0 ? `最多 ${limits.assistantMaxReadToolCalls} 次` : '不单独限次'}，搜索${limits.assistantMaxSearchToolCalls > 0 ? `最多 ${limits.assistantMaxSearchToolCalls} 次` : '不单独限次'}。`,
+    '暂存变更不单独限制次数；在本次执行轮数内按用户要求完成修改，再由用户统一审阅。历史对话中的暂存次数限制已失效，不要沿用。只有实际达到本次执行上限或缺少必要的用户决策时才停止，并明确说明具体原因和未完成内容。',
     '默认先读索引/摘要；目标和资料 ID 已明确时直接精读，避免重复索引或搜索。',
     '互不依赖的工具读取尽量在同一轮一起调用，减少模型往返；不要用相同参数重复读取已有结果。',
     '在当前请求内完成必要的读取和分析，不要仅因已读取四五次就要求用户发送下一轮；完成后总结已确认事实、证据来源和仍存在的缺口。',

@@ -19,6 +19,8 @@ registerHooks({
 const { AgentLoopCore } = await import('./agent-loop-core.ts')
 import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger.ts'
 const { createRuntimePlan } = await import('./planner.ts')
+const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
+const { makeRecentMessagesProvider } = await import('./providers/recent-messages.ts')
 import { StagedChangesStore } from './staged-changes-store.ts'
 import { normalizeTurnAttachments } from '../../../shared/assistant-runtime.ts'
 
@@ -32,8 +34,9 @@ function makeConversation() {
     statusUpdates,
     createdTurns,
     createTurn({ sessionId, userMessage, attachments }) {
+      status = 'streaming'
       createdTurns.push({ sessionId, userMessage, attachments })
-      return { id: 'turn-1', sessionId, userMessage, attachments }
+      return { id: `turn-${createdTurns.length}`, sessionId, userMessage, attachments }
     },
     appendEvent(turnId, event) {
       const persisted = { ...event, turnId, seq: persistedEvents.length + 1 }
@@ -260,6 +263,206 @@ function withStageTool(options, staged) {
   return options
 }
 
+function taskSteps(count = 10) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `step-${index}`, title: `录入设定${index}`, kind: 'worldview', action: 'create', entity_title: `设定${index}`
+  }))
+}
+
+function withBatchTool(options, staged) {
+  options.tools = ({ turnId }) => [{
+    definition: { name: 'stage_worldview', description: '暂存设定', inputSchema: { type: 'object', properties: {} } },
+    handler: async (args) => {
+      const change = staged.add({ ...stagedDraft(turnId), entityTitle: args.title })
+      return { content: `change_id=${change.id}` }
+    }
+  }]
+  return options
+}
+
+test('十项目标只暂存三项时在剩余轮数内补齐，不重复已完成对象', async () => {
+  let runs = 0
+  const { loop, staged, conversation } = makeLoop(async (params) => {
+    runs++
+    if (runs === 1) {
+      await params.tools.find((tool) => tool.definition.name === 'task_plan').handler({ steps: taskSteps() }, params.ctx)
+    } else {
+      assert.equal(params.maxSteps, 4)
+      assert.match(params.userPrompt, /实际暂存 3\/10 项/)
+      assert.match(params.userPrompt, /未完成：录入设定9/)
+    }
+    const stage = params.tools.find((tool) => tool.definition.name === 'stage_worldview')
+    for (const step of taskSteps().slice(runs === 1 ? 0 : 3, runs === 1 ? 3 : 10)) {
+      await stage.handler({ title: step.entity_title }, params.ctx)
+    }
+    return { finalText: '已生成全部暂存变更。', toolCalls: [], iterations: runs === 1 ? 4 : 2 }
+  })
+  const result = await loop.run(withBatchTool(makeOptions(new AbortController().signal), staged))
+  assert.equal(result.status, 'done')
+  assert.equal(runs, 2)
+  assert.equal(result.agentIterations, 6)
+  assert.equal(staged.list().length, 10)
+  assert.equal(new Set(staged.list().map((change) => change.entityTitle)).size, 10)
+  assert.ok(result.taskCheckpoint.steps.every((step) => step.status === 'staged'))
+  assert.equal(conversation.persistedEvents.filter((event) => event.kind === 'task_checkpoint').at(-1).checkpoint.steps.length, 10)
+})
+
+test('批量任务耗尽轮数后如实列出剩余目标，不重新分配一整份预算', async () => {
+  let runs = 0
+  const { loop, staged } = makeLoop(async (params) => {
+    runs++
+    await params.tools.find((tool) => tool.definition.name === 'task_plan').handler({ steps: taskSteps() }, params.ctx)
+    const stage = params.tools.find((tool) => tool.definition.name === 'stage_worldview')
+    for (const step of taskSteps(3)) await stage.handler({ title: step.entity_title }, params.ctx)
+    return { finalText: '已生成全部暂存变更。', toolCalls: [], iterations: 8 }
+  })
+  const result = await loop.run(withBatchTool(makeOptions(new AbortController().signal), staged))
+  assert.equal(runs, 1)
+  assert.match(result.finalText, /实际已暂存 3\/10 项，尚未全部完成/)
+  assert.equal(result.taskCheckpoint.steps.filter((step) => step.status === 'pending').length, 7)
+})
+
+test('补齐后仍缺项时保留真实清单，不以非零暂存数冒充全部完成', async () => {
+  let runs = 0
+  const { loop, staged } = makeLoop(async (params) => {
+    if (++runs === 1) await params.tools.find((tool) => tool.definition.name === 'task_plan').handler({ steps: taskSteps(3) }, params.ctx)
+    await params.tools.find((tool) => tool.definition.name === 'stage_worldview').handler({ title: `设定${runs - 1}` }, params.ctx)
+    return { finalText: '已生成全部暂存变更。', toolCalls: [], iterations: 1 }
+  })
+  const result = await loop.run(withBatchTool(makeOptions(new AbortController().signal), staged))
+  assert.equal(runs, 2)
+  assert.match(result.finalText, /实际已暂存 2\/3 项/)
+  assert.match(result.finalText, /未完成：录入设定2/)
+})
+
+test('从落盘检查点继续原目标，已暂存或被用户拒绝的内容不会重新生成', async () => {
+  let runs = 0
+  const { loop, staged, conversation } = makeLoop(async (params) => {
+    const stage = params.tools.find((tool) => tool.definition.name === 'stage_worldview')
+    if (++runs === 1) {
+      await params.tools.find((tool) => tool.definition.name === 'task_plan').handler({ steps: taskSteps(3) }, params.ctx)
+      await stage.handler({ title: '设定0' }, params.ctx)
+    } else {
+      assert.match(params.systemPrompt, /原始目标：录入三个设定/)
+      assert.match(params.systemPrompt, /实际暂存 1\/3 项/)
+      await stage.handler({ title: '设定1' }, params.ctx)
+      await stage.handler({ title: '设定2' }, params.ctx)
+    }
+    return { finalText: '已生成暂存变更。', toolCalls: [], iterations: 1 }
+  })
+  const firstOptions = withBatchTool(makeOptions(new AbortController().signal), staged)
+  firstOptions.turnInput.userMessage = '录入三个设定'
+  firstOptions.maxSteps = 1
+  await loop.run(firstOptions)
+  staged.reject(staged.list().map((change) => change.id))
+  const checkpoint = readTaskCheckpoint(conversation.persistedEvents.map((event) => ({
+    kind: event.kind, payloadJson: JSON.stringify(event)
+  })))
+  const nextOptions = withBatchTool(makeOptions(new AbortController().signal), staged)
+  nextOptions.resumeTask = checkpoint
+  nextOptions.turnInput.userMessage = '继续'
+  const result = await loop.run(nextOptions)
+  assert.equal(runs, 2)
+  assert.equal(staged.list().length, 3)
+  assert.ok(result.taskCheckpoint.steps.every((step) => step.status === 'staged'))
+  assert.deepEqual(result.taskCheckpoint.turnIds, ['turn-1', 'turn-2'])
+})
+
+test('目标清单不能通过覆盖、重复对象或伪造完成字段绕过核验', async () => {
+  const changes = []
+  const task = new TaskCheckpoint('批量录入', () => changes, () => {})
+  const tool = task.tool()
+  assert.equal((await tool.handler({ steps: taskSteps(3) }, {})).isError, undefined)
+  await tool.handler({ steps: [taskSteps(1)[0]], status: 'completed' }, {})
+  assert.equal(task.snapshot().steps.length, 3)
+  assert.ok(task.snapshot().steps.every((step) => step.status === 'pending'))
+  assert.equal((await tool.handler({ steps: [{ ...taskSteps(1)[0], entity_title: '其他对象' }] }, {})).isError, true)
+  assert.equal((await tool.handler({ steps: [{ ...taskSteps(1)[0], id: 'duplicate' }] }, {})).isError, true)
+  assert.equal((await tool.handler({ steps: [{ ...taskSteps(1)[0], id: 'step-4', entity_title: '设定4' }, {}] }, {})).isError, true)
+  assert.equal(task.snapshot().steps.length, 3, '失败的整批清单不能部分写入')
+})
+
+test('清单按种类、动作和目标 ID 核验，其他修改不能冒充目标完成', async () => {
+  const changes = [{ ...stagedDraft(), id: 'wrong', status: 'pending', entityId: 'target-id', action: 'delete' }]
+  const task = new TaskCheckpoint('修改设定', () => changes, () => {})
+  await task.tool().handler({ steps: [{ id: 'one', title: '修改目标', kind: 'worldview', action: 'update', entity_id: 'target-id' }] }, {})
+  assert.equal(task.snapshot().steps[0].status, 'pending')
+  changes.push({ ...changes[0], id: 'correct', action: 'update' })
+  assert.equal(task.snapshot().steps[0].status, 'staged')
+  changes[1].status = 'stale'
+  assert.equal(task.snapshot().steps[0].status, 'pending')
+})
+
+test('相同对象同时用 ID 和标题登记，也不能把一项实际修改计为两项完成', async () => {
+  const changes = [{ ...stagedDraft(), id: 'change-1', status: 'pending', entityId: 'entity-1', action: 'update' }]
+  const task = new TaskCheckpoint('修改两个目标', () => changes, () => {})
+  await task.tool().handler({ steps: [
+    { id: 'by-title', title: '按名称修改', kind: 'worldview', action: 'update', entity_title: '雨城' },
+    { id: 'by-id', title: '按 ID 修改', kind: 'worldview', action: 'update', entity_id: 'entity-1' }
+  ] }, {})
+  assert.equal(task.snapshot().steps.filter((step) => step.status === 'staged').length, 1)
+  assert.equal(task.snapshot().steps.find((step) => step.id === 'by-id').status, 'staged')
+})
+
+test('没有检查点或历史事件损坏时安全兼容旧会话', () => {
+  assert.equal(readTaskCheckpoint([]), undefined)
+  assert.equal(readTaskCheckpoint([{ kind: 'task_checkpoint', payloadJson: '{broken' }]), undefined)
+  assert.equal(readTaskCheckpoint([{ kind: 'task_checkpoint', payloadJson: JSON.stringify({ checkpoint: { goal: '坏数据', steps: [] } }) }]), undefined)
+})
+
+test('预算用尽且没有实际暂存时不继续请求，也不放行虚假完成', async () => {
+  let runs = 0
+  const { loop, staged } = makeLoop(async () => {
+    runs++
+    return { finalText: '已生成暂存变更。', toolCalls: [], iterations: 8 }
+  })
+  const result = await loop.run(withStageTool(makeOptions(new AbortController().signal), staged))
+  assert.equal(runs, 1)
+  assert.equal(result.status, 'error')
+  assert.match(result.error, /预算已用尽.*没有实际生成暂存变更/)
+})
+
+test('补齐任务时需要用户决策会立即暂停，不能沿用上一段成功声明继续写入', async () => {
+  let runs = 0
+  const { loop, staged } = makeLoop(async (params) => {
+    if (++runs === 1) return { finalText: '已生成暂存变更。', toolCalls: [], iterations: 1 }
+    await params.tools.find((tool) => tool.definition.name === 'skill_ask_user').handler({
+      skill_id: 'story-long-write', step: '确认方向', questions: [{ id: 'direction', question: '要哪一种方向？', options: [] }]
+    }, params.ctx)
+    assert.equal((await params.tools.find((tool) => tool.definition.name === 'stage_worldview').handler({}, params.ctx)).isError, true)
+    return { finalText: '', toolCalls: [], iterations: 1 }
+  })
+  const options = withStageTool(makeOptions(new AbortController().signal), staged)
+  options.tools.push({ definition: { name: 'skill_load' }, handler: async () => ({ content: '技能' }) })
+  options.skillPlan = { mode: 'only', items: [{ id: 'story-long-write', name: '长篇写作', state: 'injected' }] }
+  const result = await loop.run(options)
+  assert.equal(result.status, 'done')
+  assert.equal(result.waitingForUser, true)
+  assert.match(result.finalText, /流程已暂停/)
+  assert.equal(staged.list().length, 0)
+  assert.equal(runs, 2)
+})
+
+test('续问上下文保留长消息末尾决定、中断轮次和独立任务检查点', async () => {
+  const checkpoint = { goal: '原始批量目标', turnIds: ['old-turn'], steps: [
+    { id: 'one', title: '尚未录入的设定', kind: 'worldview', action: 'create', entityTitle: '设定', status: 'pending', changeIds: [] }
+  ] }
+  const history = [
+    { id: 'done-turn', status: 'done', userMessage: `开头要求${'正文'.repeat(4000)}最终决定用第三方案`, assistantMessage: '之前答复' },
+    { id: 'old-turn', status: 'canceled', userMessage: '请继续原任务', assistantMessage: '仅生成部分内容' },
+    { id: 'running-turn', status: 'streaming', userMessage: '不能重复注入当前轮', assistantMessage: '' }
+  ]
+  const provider = makeRecentMessagesProvider(async () => ({ listTurns: () => history,
+    listEvents: () => [{ kind: 'task_checkpoint', payloadJson: JSON.stringify({ checkpoint }) }] }))
+  const slice = await provider.build({ sessionId: 'session-1' })
+  assert.match(slice.body, /最终决定用第三方案/)
+  assert.match(slice.body, /中间已省略/)
+  assert.match(slice.body, /此轮已取消\/中断/)
+  assert.match(slice.body, /原始批量目标/)
+  assert.match(slice.body, /尚未录入的设定/)
+  assert.doesNotMatch(slice.body, /不能重复注入当前轮/)
+})
+
 test('声称已暂存但无实际记录时，同一轮自动补生成并核验真实暂存', async () => {
   let calls = 0
   const { loop, staged, conversation, pushedEvents } = makeLoop(async (params) => {
@@ -406,7 +609,7 @@ test('补生成返回空回复时不会被上一段成功声明掩盖', async ()
   assert.match(result.error, /补生成未返回可见回复/)
 })
 
-test('项目级全局助手不设置工具次数预算或自动续批', async () => {
+test('项目级全局助手默认不设置读取次数预算或自动续批', async () => {
   const surface = {
     id: 'global-page',
     scope: 'project',
@@ -431,7 +634,6 @@ test('项目级全局助手不设置工具次数预算或自动续批', async ()
     assert.equal((await tool.handler({}, {})).content, 'ok')
   }
 
-  assert.equal(plan.enforceToolBudgets, false)
   assert.equal(plan.requiresBatching, false)
   assert.doesNotMatch(plan.guidance, /每批读取预算有限/)
   assert.equal(ledger.snapshot().readCalls, 10)
@@ -470,27 +672,63 @@ for (const scope of ['project', 'chapter', 'selection']) {
       handler: async () => { calls[name] += 1; return { content: 'ok' } }
     })), plan, ledger)
     for (let index = 0; index < 6; index += 1) assert.equal((await read.handler({}, {})).content, 'ok')
-    assert.match((await read.handler({}, {})).content, /读取次数已达上限（6 次）/)
+    const readLimit = await read.handler({}, {})
+    assert.match(readLimit.content, /读取次数已达上限（6 次）/)
+    assert.match(readLimit.content, /助手执行上限.*设为 0/)
     for (let index = 0; index < 3; index += 1) assert.equal((await search.handler({}, {})).content, 'ok')
-    assert.match((await search.handler({}, {})).content, /搜索次数已达上限（3 次）/)
+    const searchLimit = await search.handler({}, {})
+    assert.match(searchLimit.content, /搜索次数已达上限（3 次）/)
+    assert.match(searchLimit.content, /助手执行上限.*设为 0/)
     assert.deepEqual(calls, { read_project_data: 6, search_project: 3 })
     assert.equal(ledger.snapshot().budgetExhausted, true)
     assert.match(plan.guidance, /最多运行 28 轮/)
   })
 }
 
-test('放开读取不会放开章节助手原有的暂存预算', async () => {
-  const surface = { id: 'chapter-panel', scope: 'chapter', autoCommit: false, maxSteps: 6 }
-  const plan = createRuntimePlan({ surface, request: { surface, userMessage: '润色当前章节' } })
+for (const [id, scope] of [
+  ['global-page', 'project'], ['global-panel', 'project'],
+  ['chapter-panel', 'chapter'], ['inline-selection', 'selection']
+]) {
+  for (const userMessage of ['润色全部章节', '修改全部人物设定', '保存所有设定', '你好']) {
+    test(`${id} 的“${userMessage}”不受旧版 2 次或 5 次暂存限制`, async () => {
+      const surface = { id, scope, autoCommit: false, maxSteps: 8 }
+      const plan = createRuntimePlan({ surface, request: { surface, userMessage } })
+      const ledger = createEvidenceLedger()
+      let calls = 0
+      const [stage] = wrapToolsWithRuntimeBudget([{
+        definition: { name: scope === 'project' ? 'stage_character' : 'stage_chapter_edit' },
+        handler: async () => { calls += 1; return { content: 'ok' } }
+      }], plan, ledger)
+      await Promise.all(Array.from({ length: 12 }, async () => {
+        assert.equal((await stage.handler({}, {})).content, 'ok')
+      }))
+      assert.equal(calls, 12)
+      assert.equal(ledger.snapshot().stageCalls, 12)
+      assert.equal(ledger.snapshot().budgetExhausted, false)
+      assert.match(plan.guidance, /暂存变更不单独限制次数/)
+      assert.doesNotMatch(plan.guidance, /暂存达到上限/)
+    })
+  }
+}
+
+test('读取与搜索预算用尽后仍可暂存已确认的修改', async () => {
+  const surface = { id: 'chapter-panel', scope: 'chapter', autoCommit: false, maxSteps: 8 }
+  const plan = createRuntimePlan({
+    surface, request: { surface, userMessage: '润色当前章节' },
+    settings: { assistantMaxReadToolCalls: 1, assistantMaxSearchToolCalls: 1 }
+  })
   const ledger = createEvidenceLedger()
-  let calls = 0
-  const [stage] = wrapToolsWithRuntimeBudget([{
-    definition: { name: 'stage_chapter_edit' },
-    handler: async () => { calls += 1; return { content: 'ok' } }
-  }], plan, ledger)
-  for (let index = 0; index < plan.maxStageChanges; index += 1) assert.equal((await stage.handler({}, {})).content, 'ok')
-  assert.match((await stage.handler({}, {})).content, /暂存变更数量已达上限/)
-  assert.equal(calls, plan.maxStageChanges)
+  const [read, search, stage] = wrapToolsWithRuntimeBudget(
+    ['read_chapter', 'search_project', 'stage_chapter_edit'].map((name) => ({
+      definition: { name }, handler: async () => ({ content: 'ok' })
+    })), plan, ledger
+  )
+  assert.equal((await read.handler({}, {})).content, 'ok')
+  assert.match((await read.handler({}, {})).content, /读取次数已达上限/)
+  assert.equal((await search.handler({}, {})).content, 'ok')
+  assert.match((await search.handler({}, {})).content, /搜索次数已达上限/)
+  for (let index = 0; index < 12; index += 1) assert.equal((await stage.handler({}, {})).content, 'ok')
+  assert.equal(ledger.snapshot().stageCalls, 12)
 })
 
 test('搜索保留明确请求的结果数量，避免被固定压到三条后反复请求', async () => {

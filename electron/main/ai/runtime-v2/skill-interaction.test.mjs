@@ -16,6 +16,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context)
 } })
 const { ConversationManager, initAssistantRuntimeSchema } = await import('./conversation-manager.ts')
+const taskCheckpointModule = await import('./task-checkpoint.ts')
 const require = createRequire(import.meta.url)
 
 function setup(t) {
@@ -114,7 +115,7 @@ test('流程第二次暂停后仍保留此前已确认的选择和完成步骤',
   assert.equal(second.steps[0].status, 'completed')
 })
 
-function ipcHarness(cm, db, planGate = async () => {}) {
+function ipcHarness(cm, db, planGate = async () => {}, runtime = {}) {
   const handlers = new Map()
   const pushed = []
   const captured = {}
@@ -123,8 +124,9 @@ function ipcHarness(cm, db, planGate = async () => {}) {
       captured.loop = options
       const turn = cm.createTurn({ sessionId: options.session.id, userMessage: options.turnInput.userMessage })
       options.onTurnCreated(turn.id)
-      cm.updateTurnStatus(turn.id, 'done', '继续流程')
-      return { turnId: turn.id, finalText: '继续流程', status: 'done', toolCalls: [], agentIterations: 1 }
+      const result = { turnId: turn.id, finalText: '继续流程', status: 'done', toolCalls: [], agentIterations: 1, ...runtime.result }
+      cm.updateTurnStatus(turn.id, result.status, result.finalText)
+      return result
     }
   }
   const dependencies = {
@@ -136,7 +138,8 @@ function ipcHarness(cm, db, planGate = async () => {}) {
     './state': { configureRuntimeState() {}, getSharedConversation: async () => cm },
     './commit-result': { finalizeCommitBatch() {} },
     './stage-response': { toStageResponse: (value) => value },
-    './skill-interaction': { resolveSkillUserInput }
+    './skill-interaction': { resolveSkillUserInput },
+    './task-checkpoint': taskCheckpointModule
   }
   const { outputText } = ts.transpileModule(readFileSync(new URL('./ipc.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
@@ -149,7 +152,8 @@ function ipcHarness(cm, db, planGate = async () => {}) {
       captured.request = request
       await planGate()
       return { systemPrompt: '系统提示', tools: [], settings: {},
-        runtimePlan: { requiresBatching: false }, evidenceLedger: { snapshot: () => ({ budgetExhausted: false }) },
+        runtimePlan: { requiresBatching: false, continuationLabel: '继续补充证据', continuationPrompt: '继续上一轮分析', ...runtime.plan },
+        evidenceLedger: { snapshot: () => ({ budgetExhausted: false, notes: [], ...runtime.ledger }) },
         skillPlan: { mode: 'only', items: [{ id: 'story-long-write', name: '长篇写作', state: 'injected' }] }
       }
     }
@@ -189,4 +193,125 @@ test('连续点击同一请求也只允许一个会话任务进入规划', async
   await assert.rejects(harness.send(payload), /已有正在执行/)
   release()
   assert.equal((await running).status, 'done')
+})
+
+test('任务已完成时不因分批标记追加续问提示', async (t) => {
+  const { db, cm, session } = setup(t)
+  const harness = ipcHarness(cm, db, undefined, { plan: { requiresBatching: true } })
+  const result = await harness.send({ sessionId: session.id,
+    surface: { id: 'chapter-panel', scope: 'chapter', maxSteps: 16, autoCommit: false },
+    userMessage: '请润色全部段落' })
+  assert.equal(result.status, 'done')
+  assert.equal(harness.pushed.some(({ event }) => event.kind === 'resumable'), false)
+  const state = db.prepare('SELECT phase, resumable FROM assistant_turn_states WHERE turn_id = ?').get(result.turnId)
+  assert.equal(state.phase, 'done')
+  assert.equal(state.resumable, 0)
+})
+
+for (const kind of ['读取', '搜索']) {
+  test(`${kind}达到自定义上限时续问提示保留实际限制原因`, async (t) => {
+    const { db, cm, session } = setup(t)
+    const reason = `本次发送的${kind}次数已达上限（6 次）。可在“助手执行上限”中调整。`
+    const harness = ipcHarness(cm, db, undefined, { ledger: { budgetExhausted: true, notes: [reason] } })
+    const result = await harness.send({ sessionId: session.id,
+      surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '分析项目' })
+    const continuation = harness.pushed.find(({ event }) => event.kind === 'resumable')
+    assert.equal(continuation.event.reason, reason)
+    const state = db.prepare('SELECT phase, resumable FROM assistant_turn_states WHERE turn_id = ?').get(result.turnId)
+    assert.equal(state.phase, 'awaiting-continue')
+    assert.equal(state.resumable, 1)
+  })
+}
+
+for (const result of [{ waitingForUser: true }, { status: 'error' }, { status: 'canceled' }]) {
+  test(`${JSON.stringify(result)} 不会追加工具预算续问提示`, async (t) => {
+    const { db, cm, session } = setup(t)
+    const harness = ipcHarness(cm, db, undefined, { result, ledger: { budgetExhausted: true } })
+    await harness.send({ sessionId: session.id,
+      surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '分析项目' })
+    assert.equal(harness.pushed.some(({ event }) => event.kind === 'resumable'), false)
+  })
+}
+
+function pendingTask(turnId) {
+  return { goal: '修改三个设定', turnIds: [turnId], steps: Array.from({ length: 3 }, (_, index) => ({
+    id: `step-${index}`, title: `修改设定${index}`, kind: 'worldview', action: 'update', entityId: `entity-${index}`,
+    status: index === 0 ? 'staged' : 'pending', changeIds: index === 0 ? ['change-0'] : []
+  })) }
+}
+
+test('批量任务部分完成时即使未触及读取预算，也按真实剩余目标提供继续入口', async (t) => {
+  const { db, cm, session, turn } = setup(t)
+  const taskCheckpoint = pendingTask(turn.id)
+  const harness = ipcHarness(cm, db, undefined, { result: { taskCheckpoint } })
+  const result = await harness.send({ sessionId: session.id,
+    surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '修改三个设定' })
+  const continuation = harness.pushed.find(({ event }) => event.kind === 'resumable').event
+  assert.equal(continuation.label, '继续剩余 2 项')
+  assert.match(continuation.reason, /还有 2 项未实际暂存/)
+  assert.match(continuation.prompt, /原始目标：修改三个设定/)
+  assert.equal(db.prepare('SELECT resumable FROM assistant_turn_states WHERE turn_id = ?').get(result.turnId).resumable, 1)
+})
+
+test('显式继续恢复落盘清单，旧按钮解析到最新后续批次', async (t) => {
+  const { db, cm, session, turn } = setup(t)
+  const checkpoint = pendingTask(turn.id)
+  cm.appendEvent(turn.id, { kind: 'task_checkpoint', seq: 0, checkpoint })
+  cm.updateTurnStatus(turn.id, 'done', '部分完成')
+  const next = cm.createTurn({ sessionId: session.id, userMessage: '继续' })
+  const latest = { ...checkpoint, turnIds: [turn.id, next.id], steps: checkpoint.steps.map((step, index) => ({
+    ...step, status: 'staged', changeIds: [`change-${index}`]
+  })) }
+  cm.appendEvent(next.id, { kind: 'task_checkpoint', seq: 0, checkpoint: latest })
+  cm.updateTurnStatus(next.id, 'done', '全部暂存')
+  const harness = ipcHarness(new ConversationManager(db), db)
+  await harness.send({ sessionId: session.id, resumeOfTurnId: turn.id,
+    surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '继续' })
+  assert.deepEqual(harness.captured.loop.resumeTask, latest)
+})
+
+test('中断后输入简短“继续”能恢复上一轮任务，但新需求不自动继承修改清单', async (t) => {
+  const { db, cm, session, turn } = setup(t)
+  const checkpoint = pendingTask(turn.id)
+  cm.appendEvent(turn.id, { kind: 'task_checkpoint', seq: 0, checkpoint })
+  cm.updateTurnStatus(turn.id, 'canceled', '只完成一部分')
+  const harness = ipcHarness(cm, db)
+  const surface = { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }
+  await harness.send({ sessionId: session.id, surface, userMessage: '继续' })
+  assert.deepEqual(harness.captured.loop.resumeTask, checkpoint)
+  await harness.send({ sessionId: session.id, surface, userMessage: '先讨论一下主角的动机' })
+  assert.equal(harness.captured.loop.resumeTask, undefined)
+})
+
+test('任务续跑不能使用其他会话的轮次或检查点引用', async (t) => {
+  const { db, cm, session, turn } = setup(t)
+  const other = cm.createSession({ projectId: 'project-1', surfaceId: 'global-page', title: '其他会话' })
+  const foreignTurn = cm.createTurn({ sessionId: other.id, userMessage: '其他任务' })
+  cm.updateTurnStatus(foreignTurn.id, 'done', '其他结果')
+  const harness = ipcHarness(cm, db)
+  const payload = { sessionId: session.id,
+    surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '继续' }
+  await assert.rejects(harness.send({ ...payload, resumeOfTurnId: foreignTurn.id }), /不属于当前会话/)
+  cm.appendEvent(turn.id, { kind: 'task_checkpoint', seq: 0,
+    checkpoint: { ...pendingTask(turn.id), turnIds: [turn.id, foreignTurn.id] } })
+  cm.updateTurnStatus(turn.id, 'done', '部分完成')
+  await assert.rejects(harness.send({ ...payload, resumeOfTurnId: turn.id }), /不属于当前会话/)
+  assert.equal(harness.captured.loop, undefined)
+})
+
+test('续跑沿用原任务附件，用户新提供的附件优先', async (t) => {
+  const { db, cm, session } = setup(t)
+  const original = { kind: 'document', ref: 'document:original', label: '原始设定.txt',
+    mimeType: 'text/plain', size: 6, content: '设定' }
+  const source = cm.createTurn({ sessionId: session.id, userMessage: '根据附件修改设定', attachments: [original] })
+  cm.appendEvent(source.id, { kind: 'task_checkpoint', seq: 0, checkpoint: pendingTask(source.id) })
+  cm.updateTurnStatus(source.id, 'done', '部分完成')
+  const harness = ipcHarness(cm, db)
+  const payload = { sessionId: session.id, resumeOfTurnId: source.id,
+    surface: { id: 'global-page', scope: 'project', maxSteps: 16, autoCommit: false }, userMessage: '继续' }
+  await harness.send(payload)
+  assert.deepEqual(harness.captured.loop.turnInput.attachments, [original])
+  const replacement = { ...original, ref: 'document:updated', label: '更新设定.txt' }
+  await harness.send({ ...payload, attachments: [replacement] })
+  assert.deepEqual(harness.captured.loop.turnInput.attachments, [replacement])
 })

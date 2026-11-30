@@ -78,7 +78,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'open-knowledge', documentId?: string): void
-  (e: 'continue', prompt: string): void
+  (e: 'continue', prompt: string, turnId: string): void
   (e: 'answer-input', response: SkillUserInputResponse): void
   (e: 'open-staged'): void
   (e: 'edit-start', turnId: string): void
@@ -251,6 +251,7 @@ function actionLabel(value: unknown, fallback = '修改'): string {
 function describeToolAction(t: AssistantToolCallView): string {
   const a = t.args
   switch (t.toolName) {
+    case 'task_plan': return `整理批量任务清单（${Array.isArray(a.steps) ? a.steps.length : 0} 项）`
     case 'read_chapter': return a.chapter_id ? '读取指定章节内容' : '读取当前章节内容'
     case 'list_chapters': return '列出所有章节'
     case 'search_project': return `全项目搜索：“${short(a.query ?? a.q)}”`
@@ -790,7 +791,7 @@ const hasContent = computed(() => props.messages.length > 0)
         <SquareTerminal class="summary-icon" :size="15" :stroke-width="1.75" />
         <div class="continue-copy">
           <span>{{ msg.resumable.reason || '可以基于现有证据继续下一批读取与分析。' }}</span>
-          <button type="button" class="resume-btn" @click="emit('continue', msg.resumable.prompt)">
+          <button type="button" class="resume-btn" @click="emit('continue', msg.resumable.prompt, msg.turnId)">
             {{ msg.resumable.label || '继续' }}
           </button>
         </div>

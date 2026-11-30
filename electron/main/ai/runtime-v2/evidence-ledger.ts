@@ -71,18 +71,15 @@ export function wrapToolsWithRuntimeBudget(
       const kind = classifyTool(tool.definition.name)
       if (kind === 'read') {
         if (plan.maxReadToolCalls > 0 && ledger.readCalls >= plan.maxReadToolCalls) {
-          return stopForBudget(ledger, `本批读取次数已达上限（${plan.maxReadToolCalls} 次）。请基于已有证据给出阶段结论，并说明下一批需要继续读取什么。`)
+          return stopForBudget(ledger, `本次发送的读取次数已达上限（${plan.maxReadToolCalls} 次）。这是用户在“助手执行上限”中设置的资料读取预算，可在设置中调高或设为 0（不单独限次），下一次发送生效。请基于已有证据回答，并如实列出未完成内容；此读取上限不影响搜索或暂存，但仍需遵守搜索和推理轮数设置。`)
         }
         ledger.readCalls += 1
       } else if (kind === 'search') {
         if (plan.maxSearchToolCalls > 0 && ledger.searchCalls >= plan.maxSearchToolCalls) {
-          return stopForBudget(ledger, `本批搜索次数已达上限（${plan.maxSearchToolCalls} 次）。请停止搜索并整理阶段结论。`)
+          return stopForBudget(ledger, `本次发送的搜索次数已达上限（${plan.maxSearchToolCalls} 次）。这是用户在“助手执行上限”中设置的搜索预算，可在设置中调高或设为 0（不单独限次），下一次发送生效。请基于已有证据回答，并如实列出未完成内容；此搜索上限不影响读取或暂存，但仍需遵守读取和推理轮数设置。`)
         }
         ledger.searchCalls += 1
       } else if (kind === 'stage') {
-        if (plan.enforceToolBudgets && ledger.stageCalls >= plan.maxStageChanges) {
-          return stopForBudget(ledger, `本批暂存变更数量已达上限（${plan.maxStageChanges} 项）。请先让用户审阅当前批次。`)
-        }
         ledger.stageCalls += 1
       }
 

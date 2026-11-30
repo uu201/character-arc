@@ -45,6 +45,7 @@ import type { EvidenceLedger } from './evidence-ledger'
 import type { AssistantRuntimePlan } from './planner'
 import { toStageResponse } from './stage-response'
 import { resolveSkillUserInput } from './skill-interaction'
+import { formatTaskCheckpoint, readTaskCheckpoint, resolveTaskResume } from './task-checkpoint'
 
 /** Phase 2 才注入的执行计划解析器：把 Surface + user request → prompt + tools。 */
 export type ResolveTurnExecutionPlan = (params: {
@@ -176,11 +177,11 @@ function emitTurnRunLog(params: {
 }
 
 function shouldOfferContinuation(
-  runtimePlan: AssistantRuntimePlan,
   ledger: ReturnType<EvidenceLedger['snapshot']>,
   result: AgentLoopRunResult
 ): boolean {
-  return result.status === 'done' && !result.waitingForUser && (runtimePlan.requiresBatching || ledger.budgetExhausted)
+  return result.status === 'done' && !result.waitingForUser
+    && (ledger.budgetExhausted || Boolean(result.taskCheckpoint?.steps.some((step) => step.status === 'pending')))
 }
 
 function persistTurnRuntimeState(params: {
@@ -372,6 +373,19 @@ function registerTurnHandlers(): void {
           normalizedPayload.skillPolicy = userInput.skillPolicy
           normalizedPayload.resumeOfTurnId = normalizedPayload.userInputResponse!.turnId
         }
+        if (!normalizedPayload.resumeOfTurnId && /^(继续|继续处理|继续原任务|继续未完成的任务|接着处理)[。！!\s]*$/.test(normalizedPayload.userMessage.trim())) {
+          const previous = cm.listTurns(session.id).at(-1)
+          if (previous && readTaskCheckpoint(cm.listEvents(previous.id))?.steps.some((step) => step.status === 'pending')) {
+            normalizedPayload.resumeOfTurnId = previous.id
+          }
+        }
+        const resumeTask = normalizedPayload.resumeOfTurnId
+          ? resolveTaskResume(cm, session.id, normalizedPayload.resumeOfTurnId)
+          : undefined
+        if (resumeTask && !normalizedPayload.attachments?.some((item) => item.kind === 'image' || item.kind === 'document')) {
+          const originalFiles = cm.getTurn(resumeTask.turnIds[0])?.attachments ?? []
+          normalizedPayload.attachments = normalizeTurnAttachments([...(normalizedPayload.attachments ?? []), ...originalFiles])
+        }
 
         // 组装执行计划（Phase 2 实现），拿到 systemPrompt + tools + settings
         const plan = await resolvePlan({
@@ -405,6 +419,7 @@ function registerTurnHandlers(): void {
             workflowSteps: userInput?.steps
           },
           systemPrompt: [plan.systemPrompt, userInput?.context].filter(Boolean).join('\n\n'),
+          resumeTask,
           tools: plan.tools,
           settings: plan.settings,
           signal: controller.signal,
@@ -429,7 +444,7 @@ function registerTurnHandlers(): void {
           }
         })
         const ledgerSnapshot = plan.evidenceLedger.snapshot()
-        const resumable = shouldOfferContinuation(plan.runtimePlan, ledgerSnapshot, result)
+        const resumable = shouldOfferContinuation(ledgerSnapshot, result)
         persistTurnRuntimeState({
           conversation: cm,
           sessionId: session.id,
@@ -440,14 +455,17 @@ function registerTurnHandlers(): void {
           waitingForUser: result.waitingForUser
         })
         if (resumable) {
+          const pendingSteps = result.taskCheckpoint?.steps.filter((step) => step.status === 'pending') ?? []
           appendRuntimeEvent(cm, emitter, session.id, result.turnId, {
             kind: 'resumable',
             seq: 0,
-            label: plan.runtimePlan.continuationLabel,
-            prompt: plan.runtimePlan.continuationPrompt,
-            reason: ledgerSnapshot.budgetExhausted
-              ? '本批读取预算已用完，建议进入下一批。'
-              : '这是分批任务，建议按下一批继续推进。'
+            label: pendingSteps.length > 0 ? `继续剩余 ${pendingSteps.length} 项` : plan.runtimePlan.continuationLabel,
+            prompt: result.taskCheckpoint && pendingSteps.length > 0
+              ? `继续原任务，只处理未完成目标。\n${formatTaskCheckpoint(result.taskCheckpoint)}`
+              : plan.runtimePlan.continuationPrompt,
+            reason: pendingSteps.length > 0
+              ? `目标清单还有 ${pendingSteps.length} 项未实际暂存，已完成项会沿用。`
+              : ledgerSnapshot.notes.at(-1) ?? '本次已达到设置的读取或搜索次数上限，可在“助手执行上限”中调整后继续。'
           })
         }
         emitTurnRunLog({
