@@ -1,15 +1,10 @@
-import { randomUUID } from 'node:crypto'
 import { ensureWorkspaceDb } from '../../../workspace-store'
 import { commitChapterEditInDb } from './chapter-commit'
-import {
-  insertInHtml,
-  joinChapterBlocks,
-  replaceAllInHtml,
-  replaceInHtml,
-  stripHtmlTags,
-  textToHtmlParagraphs
-} from './chapter-html-edit'
-import type { ChapterRevisionMetadata } from './chapter-html-edit'
+import { stripHtmlTags } from './chapter-html-edit'
+import { executeChapterEdit } from './chapter-edit-executor'
+import type { ChapterEdit } from './chapter-edit-core'
+
+export type { ChapterEdit } from './chapter-edit-core'
 
 export { textToHtmlParagraphs } from './chapter-html-edit'
 
@@ -31,14 +26,6 @@ export type ChapterSummaryItem = {
   summary: string
   status: string
   wordCount: number
-}
-
-export type ChapterEdit = {
-  operation: 'replace' | 'replace_all' | 'insert' | 'append'
-  search?: string
-  content: string
-  position?: 'before' | 'after' | 'start' | 'end'
-  revision?: ChapterRevisionMetadata
 }
 
 export type SearchResult = {
@@ -182,153 +169,45 @@ export async function resolveProjectChapterId(projectId: string, ref: string): P
 export async function applyChapterEdit(
   projectId: string,
   chapterId: string,
-  edit: ChapterEdit
+  edit: ChapterEdit,
+  signal?: AbortSignal
 ): Promise<{ versionId: string; preview: string }> {
-  const db = await ensureWorkspaceDb()
-
-  const row = db.prepare(
-    'SELECT id, title, summary, status, word_target, content FROM chapters WHERE id = ? AND project_id = ?'
-  ).get(chapterId, projectId) as Record<string, unknown> | undefined
-
-  if (!row) {
-    throw new Error(`Chapter not found: ${chapterId}`)
-  }
-
-  const oldContent = String(row.content)
-
-  const versionId = randomUUID()
-  db.prepare(`
-    INSERT INTO chapter_versions (id, project_id, chapter_id, title, summary, status, word_target, content, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    versionId,
-    projectId,
-    chapterId,
-    String(row.title),
-    String(row.summary),
-    String(row.status),
-    String(row.word_target),
-    oldContent,
-    new Date().toISOString()
-  )
-
-  let newContent: string
-  let preview: string
-
-  if (edit.operation === 'append') {
-    const htmlToAppend = textToHtmlParagraphs(edit.content, edit.revision)
-    newContent = joinChapterBlocks(oldContent, htmlToAppend, 'end')
-    preview = `Appended ${edit.content.length} chars`
-  } else if (edit.operation === 'replace') {
-    if (!edit.search) {
-      throw new Error('replace requires search')
-    }
-    const searchText = edit.search.trim()
-    if (!searchText) {
-      throw new Error('replace requires search')
-    }
-    newContent = replaceInHtml(oldContent, searchText, edit.content, edit.revision)
-    preview = `Replaced "${searchText.slice(0, 30)}..." -> "${edit.content.slice(0, 30)}..."`
-  } else if (edit.operation === 'replace_all') {
-    newContent = replaceAllInHtml(oldContent, edit.content, edit.revision)
-    preview = `Replaced entire chapter with ${edit.content.length} chars`
-  } else if (edit.operation === 'insert') {
-    if (!edit.search && edit.position !== 'start' && edit.position !== 'end') {
-      throw new Error('insert requires search or start/end position')
-    }
-    if (edit.position === 'start') {
-      newContent = joinChapterBlocks(oldContent, textToHtmlParagraphs(edit.content, edit.revision), 'start')
-    } else if (edit.position === 'end' || !edit.search) {
-      newContent = joinChapterBlocks(oldContent, textToHtmlParagraphs(edit.content, edit.revision), 'end')
-    } else {
-      newContent = insertInHtml(oldContent, edit.search.trim(), edit.content, edit.position ?? 'after', edit.revision)
-    }
-    preview = `Inserted ${edit.content.length} chars`
-  } else {
-    throw new Error(`Unsupported operation: ${edit.operation}`)
-  }
-
-  db.prepare('UPDATE chapters SET content = ? WHERE id = ? AND project_id = ?')
-    .run(newContent, chapterId, projectId)
-
-  return { versionId, preview }
+  const computed = await computeChapterEdit(projectId, chapterId, edit, undefined, signal)
+  signal?.throwIfAborted()
+  const { versionId } = await commitChapterEdit(projectId, chapterId, computed.oldContent, computed.newContent, signal)
+  return { versionId, preview: computed.preview }
 }
 
 export async function computeChapterEdit(
   projectId: string,
   chapterId: string,
   edit: ChapterEdit,
-  overrideContent?: string
+  overrideContent?: string,
+  signal?: AbortSignal
 ): Promise<{ oldContent: string; newContent: string; preview: string; chapterTitle: string; beforeFragment: string; afterFragment: string }> {
+  signal?.throwIfAborted()
   const db = await ensureWorkspaceDb()
-
+  signal?.throwIfAborted()
   const row = db.prepare(
     'SELECT id, title, content FROM chapters WHERE id = ? AND project_id = ?'
   ).get(chapterId, projectId) as Record<string, unknown> | undefined
-
-  if (!row) {
-    throw new Error(`Chapter not found: ${chapterId}`)
-  }
+  if (!row) throw new Error(`Chapter not found: ${chapterId}`)
 
   const oldContent = overrideContent ?? String(row.content)
-  const chapterTitle = String(row.title)
-
-  let newContent: string
-  let preview: string
-
-  if (edit.operation === 'append') {
-    const htmlToAppend = textToHtmlParagraphs(edit.content, edit.revision)
-    newContent = joinChapterBlocks(oldContent, htmlToAppend, 'end')
-    preview = `Appended ${edit.content.length} chars`
-  } else if (edit.operation === 'replace') {
-    if (!edit.search) {
-      throw new Error('replace requires search')
-    }
-    const searchText = edit.search.trim()
-    if (!searchText) {
-      throw new Error('replace requires search')
-    }
-    newContent = replaceInHtml(oldContent, searchText, edit.content, edit.revision)
-    preview = `Replaced "${searchText.slice(0, 30)}..." -> "${edit.content.slice(0, 30)}..."`
-  } else if (edit.operation === 'replace_all') {
-    newContent = replaceAllInHtml(oldContent, edit.content, edit.revision)
-    preview = `Replaced entire chapter with ${edit.content.length} chars`
-  } else if (edit.operation === 'insert') {
-    if (!edit.search && edit.position !== 'start' && edit.position !== 'end') {
-      throw new Error('insert requires search or start/end position')
-    }
-    if (edit.position === 'start') {
-      newContent = joinChapterBlocks(oldContent, textToHtmlParagraphs(edit.content, edit.revision), 'start')
-    } else if (edit.position === 'end' || !edit.search) {
-      newContent = joinChapterBlocks(oldContent, textToHtmlParagraphs(edit.content, edit.revision), 'end')
-    } else {
-      newContent = insertInHtml(oldContent, edit.search.trim(), edit.content, edit.position ?? 'after', edit.revision)
-    }
-    preview = `Inserted ${edit.content.length} chars`
-  } else {
-    throw new Error(`Unsupported operation: ${edit.operation}`)
-  }
-
-  return {
-    oldContent,
-    newContent,
-    preview,
-    chapterTitle,
-    // 只包含变更片段，用于 diff 展示（不是整章）
-    beforeFragment: edit.operation === 'replace_all'
-      ? stripHtmlTags(oldContent)
-      : edit.operation === 'replace' ? (edit.search?.trim() ?? '') : '',
-    afterFragment: edit.content
-  }
+  const result = await executeChapterEdit(oldContent, edit, signal)
+  signal?.throwIfAborted()
+  return { oldContent, chapterTitle: String(row.title), ...result }
 }
 
 export async function commitChapterEdit(
   projectId: string,
   chapterId: string,
   oldContent: string,
-  newContent: string
+  newContent: string,
+  signal?: AbortSignal
 ): Promise<{ versionId: string }> {
   const db = await ensureWorkspaceDb()
+  signal?.throwIfAborted()
   return commitChapterEditInDb(db, projectId, chapterId, oldContent, newContent)
 }
 

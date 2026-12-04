@@ -41,7 +41,7 @@ function makeTool(options = {}) {
     turnId: 'turn-1',
     projectId: 'project-1',
     stagedStore,
-    dataAccess: makeDataAccess(calls),
+    dataAccess: options.dataAccess ?? makeDataAccess(calls),
     currentChapterId: options.currentChapterId
   })
   return { tool, stagedStore, calls }
@@ -139,4 +139,33 @@ test('同一轮多次暂存会基于上一条暂存后的章节正文继续计�
   assert.equal(calls[0].overrideContent, undefined)
   assert.equal(calls[1].overrideContent, changes[0].chapterHtml.new)
   assert.equal(changes[1].chapterHtml.old, changes[0].chapterHtml.new)
+})
+
+test('计算期间停止后不新增暂存，也不污染下一次编辑的虚拟正文', async () => {
+  const calls = []
+  const dataAccess = makeDataAccess(calls)
+  const original = dataAccess.computeChapterEdit
+  let release
+  let notifyStarted
+  const waiting = new Promise((resolve) => { release = resolve })
+  const started = new Promise((resolve) => { notifyStarted = resolve })
+  const controller = new AbortController()
+  dataAccess.computeChapterEdit = async (...args) => {
+    assert.ok(args[4] instanceof AbortSignal)
+    notifyStarted()
+    await waiting
+    return original(...args)
+  }
+  const { tool, stagedStore } = makeTool({ currentChapterId: 'chapter-1', dataAccess })
+  const input = { operation: 'append', content: '新增正文', reason: '测试停止' }
+  const pending = tool.handler(input, { projectId: 'project-1', signal: controller.signal })
+  await started
+  controller.abort()
+  release()
+  const result = await pending
+  assert.equal(result.isError, true)
+  assert.equal(stagedStore.list({}, 'session-1').length, 0)
+  await runTool(tool, input)
+  assert.equal(calls[1].overrideContent, undefined)
+  assert.equal(stagedStore.list({}, 'session-1').length, 1)
 })

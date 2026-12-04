@@ -236,7 +236,9 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
             search,
             content,
             position
-          }, virtualContent.get(targetChapterId))
+          }, virtualContent.get(targetChapterId), ctx.signal)
+
+          ctx.signal.throwIfAborted()
 
           virtualContent.set(targetChapterId, computed.newContent)
 
@@ -252,7 +254,7 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
           search,
           content,
           position
-        })
+        }, ctx.signal)
         onEditApplied?.(targetChapterId, operation, result.preview, result.versionId)
         return { content: `Edit applied: ${result.preview}. Snapshot version saved: ${result.versionId}` }
       } catch (error) {

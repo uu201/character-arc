@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { CheckCheck, X } from 'lucide-vue-next'
 import type { StagedChange } from '@shared/assistant-runtime'
+import { buildStagedChangeDiffs, type StagedChangeDiff } from '@/features/assistant/stagedChangeDiff'
 
 const props = defineProps<{
   changes: StagedChange[]
@@ -16,37 +17,11 @@ const emit = defineEmits<{
 const pending = computed(() =>
   props.changes.filter((c) => c.kind === 'chapter' && (c.status === 'pending' || c.status === 'streaming'))
 )
-
-function splitLines(text: string): string[] {
-  return text.split(/\n+/).map((s) => s.trim()).filter(Boolean)
-}
-
-type DiffRow = { type: 'del' | 'add' | 'context'; line: string }
-
-function diffRows(before: string, after: string): DiffRow[] {
-  const b = splitLines(before)
-  const a = splitLines(after)
-  const n = b.length
-  const m = a.length
-  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      lcs[i][j] = b[i] === a[j]
-        ? lcs[i + 1][j + 1] + 1
-        : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-    }
-  }
-  const rows: DiffRow[] = []
-  let i = 0; let j = 0
-  while (i < n && j < m) {
-    if (b[i] === a[j]) { rows.push({ type: 'context', line: b[i] }); i++; j++ }
-    else if (lcs[i + 1][j] >= lcs[i][j + 1]) { rows.push({ type: 'del', line: b[i] }); i++ }
-    else { rows.push({ type: 'add', line: a[j] }); j++ }
-  }
-  while (i < n) { rows.push({ type: 'del', line: b[i] }); i++ }
-  while (j < m) { rows.push({ type: 'add', line: a[j] }); j++ }
-  return rows
-}
+let cachedDiffs: ReadonlyMap<string, StagedChangeDiff> = new Map()
+const diffs = computed(() => {
+  cachedDiffs = buildStagedChangeDiffs(pending.value, cachedDiffs)
+  return cachedDiffs
+})
 </script>
 
 <template>
@@ -72,7 +47,7 @@ function diffRows(before: string, after: string): DiffRow[] {
         </template>
         <template v-else>
           <div
-            v-for="(row, idx) in diffRows(change.before, change.after)"
+            v-for="(row, idx) in diffs.get(change.id)?.rows ?? []"
             :key="idx"
             class="diff-line"
             :class="row.type"

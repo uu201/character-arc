@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { AlertTriangle, RotateCcw } from 'lucide-vue-next'
 import type { StagedChange, StagedChangeCommitResult } from '@shared/assistant-runtime'
+import { buildStagedChangeDiffs, type StagedChangeDiff } from '@/features/assistant/stagedChangeDiff'
 import {
   formatStagedChangeForDisplay,
   visibleStagedChanges,
@@ -38,6 +39,11 @@ const filtered = computed(() =>
   visibleStagedChanges(props.changes, activeFilter.value)
     .map((change) => formatStagedChangeForDisplay(change, referenceLabels.value))
 )
+let cachedDiffs: ReadonlyMap<string, StagedChangeDiff> = new Map()
+const diffs = computed(() => {
+  cachedDiffs = buildStagedChangeDiffs(filtered.value, cachedDiffs)
+  return cachedDiffs
+})
 const deletedCount = computed(() => props.changes.filter((c) => c.status === 'rejected').length)
 
 const pendingCount = computed(() =>
@@ -60,6 +66,7 @@ const reviewingId = ref<string | null>(null)
 const reviewingChange = computed(() =>
   filtered.value.find((c) => c.id === reviewingId.value) ?? null
 )
+const reviewingDiffRows = computed(() => diffs.value.get(reviewingId.value ?? '')?.rows ?? [])
 watch(reviewingChange, (change) => {
   if (!change) reviewingId.value = null
 })
@@ -115,57 +122,6 @@ function actionLabel(action: string): string {
   }
 }
 
-function splitLines(text: string): string[] {
-  return text.split(/\n+/).map((s) => s.trim()).filter(Boolean)
-}
-
-/**
- * 基于 LCS 的行级 diff（对齐 v1 段落对照思路）：
- * 相比旧的 Set 去重实现，能保留重复行、按原文顺序交错输出增删，
- * 编辑过的段落不会被错误地整段标为"删+增"。
- */
-function diffRows(before: string, after: string): Array<{ type: 'del' | 'add' | 'context'; line: string }> {
-  const b = splitLines(before)
-  const a = splitLines(after)
-  const n = b.length
-  const m = a.length
-  // LCS 长度表
-  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      lcs[i][j] = b[i] === a[j]
-        ? lcs[i + 1][j + 1] + 1
-        : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-    }
-  }
-  const rows: Array<{ type: 'del' | 'add' | 'context'; line: string }> = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (b[i] === a[j]) {
-      rows.push({ type: 'context', line: b[i] })
-      i++; j++
-    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-      rows.push({ type: 'del', line: b[i] })
-      i++
-    } else {
-      rows.push({ type: 'add', line: a[j] })
-      j++
-    }
-  }
-  while (i < n) { rows.push({ type: 'del', line: b[i] }); i++ }
-  while (j < m) { rows.push({ type: 'add', line: a[j] }); j++ }
-  return rows
-}
-
-function computeDiff(before: string, after: string): { added: string[]; removed: string[] } {
-  const rows = diffRows(before, after)
-  return {
-    added: rows.filter((r) => r.type === 'add').map((r) => r.line),
-    removed: rows.filter((r) => r.type === 'del').map((r) => r.line)
-  }
-}
-
 function reviewChange(id: string): void {
   emit('request-detail', id)
   reviewingId.value = id
@@ -180,10 +136,6 @@ function reviewNext(): void {
   const currentIndex = filtered.value.findIndex((item) => item.id === reviewingChange.value?.id)
   const next = filtered.value[currentIndex + 1] ?? filtered.value[0]
   reviewingId.value = next?.id ?? null
-}
-
-function diffBlocks(change: StagedChange): Array<{ type: 'del' | 'add' | 'context'; line: string }> {
-  return diffRows(change.before, change.after)
 }
 
 function hasTargetCandidates(change: StagedChange): boolean {
@@ -270,9 +222,9 @@ function commitResult(changeId: string): StagedChangeCommitResult | undefined {
 
         <div class="review-section">
           <div class="review-section-head">差异摘要</div>
-          <div v-if="diffBlocks(reviewingChange).length" class="review-diff">
+          <div v-if="reviewingDiffRows.length" class="review-diff">
             <div
-              v-for="(block, index) in diffBlocks(reviewingChange)"
+              v-for="(block, index) in reviewingDiffRows"
               :key="index"
               class="review-diff-line"
               :class="block.type"
@@ -405,11 +357,11 @@ function commitResult(changeId: string): StagedChangeCommitResult | undefined {
         </div>
 
         <div class="diff">
-          <template v-for="(line, i) in computeDiff(c.before, c.after).removed" :key="'d' + i">
-            <div v-if="i < 3" class="diff-line del">- {{ line.slice(0, 120) }}{{ line.length > 120 ? '…' : '' }}</div>
+          <template v-for="(line, i) in diffs.get(c.id)?.removed ?? []" :key="'d' + i">
+            <div class="diff-line del">- {{ line.slice(0, 120) }}{{ line.length > 120 ? '…' : '' }}</div>
           </template>
-          <template v-for="(line, i) in computeDiff(c.before, c.after).added" :key="'a' + i">
-            <div v-if="i < 3" class="diff-line add">+ {{ line.slice(0, 120) }}{{ line.length > 120 ? '…' : '' }}</div>
+          <template v-for="(line, i) in diffs.get(c.id)?.added ?? []" :key="'a' + i">
+            <div class="diff-line add">+ {{ line.slice(0, 120) }}{{ line.length > 120 ? '…' : '' }}</div>
           </template>
         </div>
 

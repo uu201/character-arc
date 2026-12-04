@@ -1,4 +1,4 @@
-import { diffChars } from 'diff'
+import { diffText } from '../../../../shared/text-diff'
 
 export type ChapterRevisionMetadata = {
   id: string
@@ -124,13 +124,18 @@ function buildHtmlTextIndex(html: string): HtmlTextIndex {
   return { value, htmlStarts, htmlEnds }
 }
 
+/** Preserve paragraph boundaries in review text, using the same entity decoding as edits. */
+export function chapterHtmlToText(html: string): string {
+  return buildHtmlTextIndex(html).value.replaceAll(BLOCK_SEPARATOR, '\n').trim()
+}
+
 /** 按实际文字差异标记新内容；标签和段落边界不能放进 mark 内。 */
 function markChapterTextChanges(html: string, originalText: string, revision?: ChapterRevisionMetadata): string {
   if (!revision) return html
   const index = buildHtmlTextIndex(html)
   const ranges: Array<{ start: number; end: number }> = []
   let offset = 0
-  for (const change of diffChars(originalText, index.value)) {
+  for (const change of diffText(originalText, index.value)) {
     if (change.removed) continue
     if (change.added) {
       for (let i = offset; i < offset + change.value.length; i += 1) {

@@ -37,7 +37,8 @@ export interface StageChapterEditDataAccess {
     projectId: string,
     chapterId: string,
     edit: ChapterEdit,
-    overrideContent?: string
+    overrideContent?: string,
+    signal?: AbortSignal
   ) => Promise<StageChapterEditResult>
 }
 
@@ -148,7 +149,8 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
         required: ['operation', 'content', 'reason']
       }
     },
-    handler: async (input) => {
+    handler: async (input, ctx) => {
+      ctx.signal.throwIfAborted()
       const rawRef = String(input.chapter_id || deps.currentChapterId || '').trim()
       if (!rawRef) {
         return {
@@ -204,8 +206,10 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
               createdAt: new Date().toISOString()
             }
           },
-          buffer.get(chapterId)
+          buffer.get(chapterId),
+          ctx.signal
         )
+        ctx.signal.throwIfAborted()
         buffer.set(chapterId, computed.newContent)
 
         const change = deps.stagedStore.add({

@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 
-import {
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('/shared/text-diff')) return nextResolve(`${specifier}.ts`, context)
+    return nextResolve(specifier, context)
+  }
+})
+
+const {
   insertInHtml,
   joinChapterBlocks,
   replaceInHtml,
   replaceAllInHtml
-} from './chapter-html-edit.ts'
+} = await import('./chapter-html-edit.ts')
 
 test('段内替换不会生成嵌套 p 或额外空段落', () => {
   const result = replaceInHtml('<p>风从旧城吹过。</p>', '旧城', '北境')
@@ -191,4 +199,40 @@ test('颜色标记保留 HTML 转义和完整 Unicode 字符', () => {
 
   assert.deepEqual(markedText(result), ['😀&lt;新&gt;'])
   assert.match(result, /前&amp;<mark/)
+})
+
+test('四万多字整章缩写及时完成，保留段落、转义和修订元数据', () => {
+  const oldHtml = '<p>相同开头。</p><p>' + '旧城雨夜寻找失散的同伴。'.repeat(4000) + '</p><p>相同结尾。</p>'
+  const body = '他终于找到了同伴😀&<归途>。'.repeat(200)
+  const start = performance.now()
+  const result = replaceAllInHtml(oldHtml, `相同开头。\n${body}\n相同结尾。`, revision)
+
+  assert.ok(performance.now() - start < 1000, '整章缩写不应长时间阻塞主进程')
+  assert.match(result, /^<p>相同开头。<\/p>/)
+  assert.match(result, /<p>相同结尾。<\/p>$/)
+  assert.match(result, /data-arc-revision-id="precise-change"/)
+  assert.ok(markedText(result).every((text) => !/<\/?(?:p|br)\b/.test(text)))
+  assert.equal(
+    result.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'),
+    `相同开头。${body}相同结尾。`
+  )
+})
+
+test('长文局部替换同样使用有上限的差异计算', () => {
+  const oldText = '旧'.repeat(45000)
+  const replacement = '新'.repeat(3000)
+  const start = performance.now()
+  const result = replaceInHtml(`<p>前文${oldText}后文</p>`, oldText, replacement, revision)
+  assert.ok(performance.now() - start < 1000)
+  assert.equal(result.replace(/<[^>]*>/g, ''), `前文${replacement}后文`)
+  assert.deepEqual(markedText(result), [replacement])
+})
+
+test('长文整章缩写不会给中间原样保留的段落写入修订标记', () => {
+  const paragraphs = Array.from({ length: 900 }, (_, i) => `第${i}段：${'雨落旧城，旅人仍在等候。'.repeat(5)}`)
+  const kept = [paragraphs[200], paragraphs[400], paragraphs[600]]
+  const oldHtml = paragraphs.map((text) => `<p>${text}</p>`).join('')
+  const result = replaceAllInHtml(oldHtml, ['新的开头。', ...kept, '新的结尾。'].join('\n'), revision)
+  for (const paragraph of kept) assert.ok(result.includes(`<p>${paragraph}</p>`), '保留的中间段落不应出现 mark')
+  assert.equal(result.replace(/<[^>]*>/g, ''), `新的开头。${kept.join('')}新的结尾。`)
 })

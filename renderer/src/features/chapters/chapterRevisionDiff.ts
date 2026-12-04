@@ -1,4 +1,4 @@
-import { diffChars } from 'diff'
+import { diffText } from '../../../../electron/shared/text-diff'
 
 type RevisionSegment = { text: string; changed: boolean }
 type RevisionParagraph = { segments: RevisionSegment[] }
@@ -19,7 +19,7 @@ export function compareChapterRevision(beforeText: string, afterText: string): {
       if (line) paragraphs[paragraphs.length - 1].segments.push({ text: line, changed })
     })
   }
-  for (const change of diffChars(normalizeParagraphs(beforeText), normalizeParagraphs(afterText))) {
+  for (const change of diffText(normalizeParagraphs(beforeText), normalizeParagraphs(afterText))) {
     if (!change.added) append(before, change.value, change.removed)
     if (!change.removed) append(after, change.value, change.added)
   }
