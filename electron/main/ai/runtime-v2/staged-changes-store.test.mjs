@@ -226,13 +226,29 @@ test('同一暂存项并发提交时只执行一次写库', async () => {
   assert.equal(store.get(change.id)?.status, 'committed')
 })
 
-test('确认后续章节修改时自动确认它依赖的前序修改', () => {
+test('单项确认只改变当前章节提案，批量确认按指定 ID 更新', () => {
   const store = new StagedChangesStore()
   const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
   const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
+  const third = store.add(makeChapterChange('session-a', '第三次修改', '<p>第二次</p>', '<p>第三次</p>'))
 
-  assert.deepEqual(store.accept([second.id]).map((item) => item.id), [first.id, second.id])
-  assert.equal(store.get(first.id)?.status, 'accepted')
+  assert.deepEqual(store.accept([second.id]).map((item) => item.id), [second.id])
+  assert.equal(store.get(first.id)?.status, 'pending')
+  assert.equal(store.get(second.id)?.status, 'accepted')
+  assert.equal(store.get(third.id)?.status, 'pending')
+
+  assert.deepEqual(store.accept([third.id, first.id]).map((item) => item.id), [third.id, first.id])
+  assert.deepEqual(store.list({ status: ['pending'] }), [])
+})
+
+test('恢复后续章节提案只恢复选中的删除项', () => {
+  const store = new StagedChangesStore()
+  const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
+  const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
+  store.reject([first.id, second.id])
+
+  assert.deepEqual(store.accept([second.id]).map((item) => item.id), [second.id])
+  assert.equal(store.get(first.id)?.status, 'rejected')
   assert.equal(store.get(second.id)?.status, 'accepted')
 })
 
@@ -247,11 +263,11 @@ test('忽略前序章节修改时同步忽略依赖它的后续修改', () => {
   assert.equal(store.get(second.id)?.status, 'rejected')
 })
 
-test('只提交后续章节修改时按依赖顺序一并提交前序修改', async () => {
+test('重试后续章节提案时按依赖顺序写回已确认的前序提案', async () => {
   const store = new StagedChangesStore()
   const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
   const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
-  store.accept([second.id])
+  store.accept([second.id, first.id])
   const committedIds = []
 
   await store.commit(
@@ -265,4 +281,34 @@ test('只提交后续章节修改时按依赖顺序一并提交前序修改', as
   assert.deepEqual(committedIds, [first.id, second.id])
   assert.equal(store.get(first.id)?.status, 'committed')
   assert.equal(store.get(second.id)?.status, 'committed')
+})
+
+test('写回后续章节提案时提示先处理尚未确认的前序提案', async () => {
+  const store = new StagedChangesStore()
+  const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
+  const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
+  store.accept([second.id])
+
+  let content = '<p>原文</p>'
+  const committer = async (item) => {
+    if (item.chapterHtml.old !== content) {
+      return { changeId: item.id, ok: false, error: '章节正文在暂存后已发生变化，请重新生成修改提案。' }
+    }
+    content = item.chapterHtml.new
+    return { changeId: item.id, ok: true }
+  }
+  const [failed] = await store.commit(committer, { sessionId: 'session-a' })
+
+  assert.equal(failed.changeId, second.id)
+  assert.equal(failed.ok, false)
+  assert.match(failed.suggestion, /先确认并写回前序修改/)
+  assert.equal(failed.retryable, true)
+  assert.equal(content, '<p>原文</p>')
+  assert.equal(store.get(first.id)?.status, 'pending')
+  assert.equal(store.get(second.id)?.status, 'accepted')
+
+  store.accept([first.id])
+  const results = await store.commit(committer, { sessionId: 'session-a' })
+  assert.deepEqual(results.map((item) => [item.changeId, item.ok]), [[first.id, true], [second.id, true]])
+  assert.equal(content, '<p>第二次</p>')
 })

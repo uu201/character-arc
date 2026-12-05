@@ -345,17 +345,10 @@ export class StagedChangesStore {
     return dependents
   }
 
-  /** 批量接受。章节后续修改会先恢复其依赖的前序修改。 */
+  /** 仅确认或恢复指定的暂存项。 */
   accept(ids: readonly string[]): StagedChange[] {
     const changed: StagedChange[] = []
-    const visited = new Set<string>()
-    const acceptOne = (id: string): void => {
-      if (visited.has(id)) return
-      visited.add(id)
-      const current = this.items.get(id)
-      if (!current) return
-      const dependency = this.chapterDependency(current)
-      if (dependency && dependency.status !== 'committed') acceptOne(dependency.id)
+    for (const id of ids) {
       const c = this.transition(id, (c) => {
         if (c.status !== 'pending' && c.status !== 'rejected') return false
         c.status = 'accepted'
@@ -363,7 +356,6 @@ export class StagedChangesStore {
       })
       if (c) changed.push(c)
     }
-    for (const id of ids) acceptOne(id)
     return changed
   }
 
@@ -433,6 +425,22 @@ export class StagedChangesStore {
           if (result.entityId) c.entityId = result.entityId
           return true
         })
+      } else if (
+        change.chapterHtml &&
+        (result.errorCode === 'STALE_DATA' || result.error?.includes('暂存后已发生变化'))
+      ) {
+        const dependency = this.chapterDependency(change)
+        if (dependency && dependency.status !== 'committed') {
+          return {
+            ...result,
+            errorCode: 'STALE_DATA',
+            message: '这项修改基于尚未写回的前序修改。',
+            suggestion: dependency.status === 'rejected'
+              ? '请先从「已删除」恢复并写回前序修改，再重试这项。'
+              : '请先确认并写回前序修改，再重试这项。',
+            retryable: true
+          }
+        }
       }
       return result
     } finally {
