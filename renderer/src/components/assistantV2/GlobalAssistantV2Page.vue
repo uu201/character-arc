@@ -503,7 +503,7 @@ async function handleCommit(ids?: string[]): Promise<void> {
         :commit-results="assistant.commitResults.value"
         :is-busy="assistant.isStreaming.value"
         :is-committing="isCommitting"
-        @accept="(ids) => assistant.acceptChanges(ids)"
+        @accept="assistant.acceptChanges"
         @reject="(ids) => assistant.rejectChanges(ids)"
         @bind-target="(changeId, entityId) => assistant.bindTarget(changeId, entityId)"
         @request-detail="(changeId) => assistant.loadStagedChangeDetail(changeId)"

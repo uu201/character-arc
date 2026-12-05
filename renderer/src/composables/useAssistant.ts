@@ -1248,8 +1248,8 @@ export function useAssistant(options: UseAssistantOptions) {
   // 暂存变更操作
   // ==========================================================================
 
-  async function acceptChanges(ids: string[]): Promise<void> {
-    const changed = await A.stageAccept({ changeIds: ids })
+  async function acceptChanges(ids: string[], undo = false): Promise<void> {
+    const changed = await A.stageAccept({ changeIds: ids, undo })
     const changedIds = new Set([...ids, ...changed.map((change) => change.id)])
     commitResults.value = commitResults.value.filter((result) => !changedIds.has(result.changeId))
     mergeStagedChanges(changed)

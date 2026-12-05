@@ -345,13 +345,18 @@ export class StagedChangesStore {
     return dependents
   }
 
-  /** 仅确认或恢复指定的暂存项。 */
-  accept(ids: readonly string[]): StagedChange[] {
+  /** 仅确认、恢复或取消确认指定的暂存项。 */
+  accept(ids: readonly string[], undo = false): StagedChange[] {
     const changed: StagedChange[] = []
     for (const id of ids) {
       const c = this.transition(id, (c) => {
-        if (c.status !== 'pending' && c.status !== 'rejected') return false
-        c.status = 'accepted'
+        if (undo) {
+          if (c.status !== 'accepted' || this.commitsInFlight.has(id)) return false
+          c.status = 'pending'
+        } else {
+          if (c.status !== 'pending' && c.status !== 'rejected') return false
+          c.status = 'accepted'
+        }
         return true
       })
       if (c) changed.push(c)
@@ -395,6 +400,7 @@ export class StagedChangesStore {
     for (const change of targets) {
       let task = this.commitsInFlight.get(change.id)
       if (!task) {
+        if (change.status !== 'accepted') continue
         task = this.commitOne(change, committer)
         this.commitsInFlight.set(change.id, task)
       }

@@ -20,7 +20,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'accept', ids: string[]): void
+  (e: 'accept', ids: string[], undo?: boolean): void
   (e: 'reject', ids: string[]): void
   (e: 'commit', ids?: string[]): void
   (e: 'bind-target', changeId: string, entityId: string): void
@@ -253,9 +253,9 @@ function commitResult(changeId: string): StagedChangeCommitResult | undefined {
           size="small"
           :type="reviewingChange.status === 'accepted' ? 'primary' : 'default'"
           :disabled="props.isBusy || props.isCommitting || reviewingChange.status === 'streaming' || reviewingChange.status === 'committed'"
-          @click="emit('accept', [reviewingChange.id])"
+          @click="emit('accept', [reviewingChange.id], reviewingChange.status === 'accepted')"
         >
-          {{ reviewingChange.status === 'accepted' ? '已确认' : reviewingChange.status === 'rejected' ? '恢复这项' : '确认这项' }}
+          {{ reviewingChange.status === 'accepted' ? '取消确认' : reviewingChange.status === 'rejected' ? '恢复这项' : '确认这项' }}
         </NButton>
         <NButton
           size="small"
@@ -377,9 +377,9 @@ function commitResult(changeId: string): StagedChangeCommitResult | undefined {
             size="tiny"
             :type="c.status === 'accepted' ? 'primary' : 'default'"
             :disabled="props.isBusy || props.isCommitting || c.status === 'streaming' || c.status === 'committed'"
-            @click="emit('accept', [c.id])"
+            @click="emit('accept', [c.id], c.status === 'accepted')"
           >
-            {{ c.status === 'accepted' ? '✓ 已确认' : c.status === 'rejected' ? '恢复' : '确认' }}
+            {{ c.status === 'accepted' ? '取消确认' : c.status === 'rejected' ? '恢复' : '确认' }}
           </NButton>
           <NButton
             size="tiny"

@@ -574,7 +574,8 @@ function registerStageHandlers(): void {
     ASSISTANT_IPC_CHANNELS.STAGE_ACCEPT,
     async (_event, payload: StageAcceptRequest) => {
       await getConversation()
-      return stagedChangesStore.accept(payload.changeIds).map((change) => toStageResponse(change))
+      return stagedChangesStore.accept(payload.changeIds, payload.undo === true)
+        .map((change) => toStageResponse(change))
     }
   )
 

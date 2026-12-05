@@ -652,6 +652,7 @@ export interface TurnTruncateResult {
 
 export interface StageAcceptRequest {
   changeIds: string[]
+  undo?: boolean
 }
 
 export interface StageGetRequest {

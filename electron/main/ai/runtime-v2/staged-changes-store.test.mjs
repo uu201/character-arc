@@ -252,6 +252,48 @@ test('恢复后续章节提案只恢复选中的删除项', () => {
   assert.equal(store.get(second.id)?.status, 'accepted')
 })
 
+test('取消确认只把选中的章节提案移回待审阅，并保存状态', () => {
+  const db = createDatabase()
+  try {
+    const store = new StagedChangesStore()
+    store.configure(db)
+    const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
+    const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
+    store.accept([first.id, second.id])
+
+    assert.deepEqual(store.accept([first.id], true).map((item) => item.id), [first.id])
+    assert.deepEqual(store.accept([first.id], true), [])
+
+    store.reloadFromDatabase()
+    assert.equal(store.get(first.id)?.status, 'pending')
+    assert.equal(store.get(second.id)?.status, 'accepted')
+    assert.equal(store.accept([first.id])[0]?.status, 'accepted')
+  } finally {
+    db.close()
+  }
+})
+
+test('批量写回跳过已取消确认的排队项，保护正在写回和已写回的项', async () => {
+  const store = new StagedChangesStore()
+  const first = store.add(makeChange('session-a', '青铜城'))
+  const second = store.add(makeChange('session-a', '白塔'))
+  store.accept([first.id, second.id])
+
+  let releaseCommit
+  const gate = new Promise((resolve) => { releaseCommit = resolve })
+  const writing = store.commit(async (item) => {
+    await gate
+    return { changeId: item.id, ok: true }
+  }, { changeIds: [first.id, second.id] })
+
+  assert.deepEqual(store.accept([first.id, second.id], true).map((item) => item.id), [second.id])
+  releaseCommit()
+  assert.deepEqual((await writing).map((result) => result.changeId), [first.id])
+  assert.deepEqual(store.accept([first.id], true), [])
+  assert.equal(store.get(first.id)?.status, 'committed')
+  assert.equal(store.get(second.id)?.status, 'pending')
+})
+
 test('忽略前序章节修改时同步忽略依赖它的后续修改', () => {
   const store = new StagedChangesStore()
   const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))

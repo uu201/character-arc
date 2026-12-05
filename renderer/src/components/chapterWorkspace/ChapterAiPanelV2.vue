@@ -306,7 +306,7 @@ defineExpose({ sendPrompt, sendPromptWithAction, triggerDraft })
         :commit-results="assistant.commitResults.value"
         :is-busy="assistant.isStreaming.value"
         :is-committing="isCommitting"
-        @accept="(ids) => assistant.acceptChanges(ids)"
+        @accept="assistant.acceptChanges"
         @reject="(ids) => assistant.rejectChanges(ids)"
         @bind-target="(changeId, entityId) => assistant.bindTarget(changeId, entityId)"
         @commit="(ids) => handleCommit(ids)"
