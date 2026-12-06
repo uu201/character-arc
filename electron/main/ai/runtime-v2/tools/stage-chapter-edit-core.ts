@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Tool } from '../../agent/tools/types'
 import type { ChapterEdit } from '../../agent/tools/chapter-data-access'
-import type { StagedChangesStore } from '../staged-changes-store'
+import type { ChapterHtmlEditResult } from '../../agent/tools/chapter-edit-core'
+import { ChapterEditDraft, type ChapterDraftOutcome } from './chapter-edit-draft'
 
 const REVISION_COLORS = ['#FFE58F', '#BAE7FF', '#B7EB8F', '#D3ADF7', '#FFD591', '#87E8DE'] as const
 
@@ -21,15 +22,6 @@ export interface StageChapterSummaryItem {
   wordCount: number
 }
 
-export interface StageChapterEditResult {
-  oldContent: string
-  newContent: string
-  preview: string
-  chapterTitle: string
-  beforeFragment: string
-  afterFragment: string
-}
-
 export interface StageChapterEditDataAccess {
   readChapterFromDb: (projectId: string, chapterId: string) => Promise<{ id: string } | null>
   listProjectChapters: (projectId: string) => Promise<StageChapterSummaryItem[]>
@@ -39,14 +31,13 @@ export interface StageChapterEditDataAccess {
     edit: ChapterEdit,
     overrideContent?: string,
     signal?: AbortSignal
-  ) => Promise<StageChapterEditResult>
+  ) => Promise<ChapterHtmlEditResult & { oldContent: string; chapterTitle: string }>
 }
 
 export interface StageChapterEditToolDeps {
   sessionId: string
   turnId: string
   projectId: string
-  stagedStore: StagedChangesStore
   dataAccess: StageChapterEditDataAccess
   /** Surface 的"当前激活章节"；用户没传 chapter_id 时兜底。 */
   currentChapterId?: string
@@ -116,15 +107,19 @@ function isRecoverableLocateError(error: unknown): boolean {
   return /^(Could not find|Ambiguous) (target|anchor) text:/.test(message)
 }
 
-export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): Tool {
-  /** 章节 virtual buffer：同一 turn 内多次 stage 时累积 diff（相邻编辑基于前次结果）。 */
-  const buffer = new Map<string, string>()
+export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): {
+  tool: Tool
+  outcome: () => ChapterDraftOutcome
+} {
+  const drafts = new Map<string, ChapterEditDraft>()
+  // 同一章的并行工具调用按调用顺序计算，避免后完成的调用覆盖其他草稿。
+  const editsInFlight = new Map<string, Promise<void>>()
 
-  return {
+  const tool: Tool = {
     definition: {
       name: 'stage_chapter_edit',
       description:
-        '暂存对章节正文的修改，不直接写库。变更进入待审阅暂存区，用户在 UI 中确认后才写回。局部替换用 replace 并提供 search；整章重写必须显式用 replace_all，无需 search；另支持 insert/append。',
+        '将章节正文修改保存到本轮草稿。本轮结束后，系统合并同一处的连续修改供用户审阅确认。局部替换用 replace 并提供 search；整章重写用 replace_all，无需 search；另支持 insert/append。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -187,8 +182,15 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
         return { content: 'replace 需要提供 search。', isError: true }
       }
 
+      const previousEdit = editsInFlight.get(chapterId)
+      let finishEdit!: () => void
+      const currentEdit = new Promise<void>((resolve) => { finishEdit = resolve })
+      editsInFlight.set(chapterId, currentEdit)
       try {
+        if (previousEdit) await previousEdit
+        ctx.signal.throwIfAborted()
         const changeId = randomUUID()
+        const draft = drafts.get(chapterId)
         const computed = await deps.dataAccess.computeChapterEdit(
           deps.projectId,
           chapterId,
@@ -197,6 +199,7 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
             search,
             content,
             position,
+            trimSearchContext: true,
             revision: {
               id: changeId,
               source: 'ai',
@@ -206,30 +209,27 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
               createdAt: new Date().toISOString()
             }
           },
-          buffer.get(chapterId),
+          draft?.content,
           ctx.signal
         )
         ctx.signal.throwIfAborted()
-        buffer.set(chapterId, computed.newContent)
-
-        const change = deps.stagedStore.add({
-          id: changeId,
+        const updatedDraft = draft ?? new ChapterEditDraft(computed.oldContent, {
           sessionId: deps.sessionId,
           turnId: deps.turnId,
-          kind: 'chapter',
-          action: 'update',
           entityId: chapterId,
-          entityTitle: computed.chapterTitle,
-          reason,
-          // 只存变更片段（前/后），不存整章，避免 diff 展示整篇文章
-          before: computed.beforeFragment,
-          after: computed.afterFragment,
-          chapterHtml: { old: computed.oldContent, new: computed.newContent }
+          entityTitle: computed.chapterTitle
         })
+        drafts.set(chapterId, updatedDraft)
+
+        if (computed.splice) updatedDraft.apply(computed.splice, computed.newContent, changeId, reason)
+        if (updatedDraft.proposals().length === 0) {
+          return { content: '当前章节草稿与本轮原稿没有可审阅的正文差异。请如实说明没有暂存项。' }
+        }
+        if (!computed.splice) return { content: '这次操作没有改动章节草稿，已有草稿修改仍待审阅。' }
 
         return {
           content: [
-            `已暂存章节修改（change_id=${change.id}）：${computed.preview}。`,
+            `已暂存章节修改：${computed.preview}。本轮结束后，同一处的修改会合并供审阅。`,
             `正文尚未写回；用户在暂存区确认后才会生效。请不要将此描述为"已修复"或"已写入"。`
           ].join('\n')
         }
@@ -247,7 +247,22 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): To
           }
         }
         return { content: e instanceof Error ? e.message : String(e), isError: true }
+      } finally {
+        finishEdit()
+        if (editsInFlight.get(chapterId) === currentEdit) editsInFlight.delete(chapterId)
       }
+    }
+  }
+  return {
+    tool,
+    outcome: () => {
+      const result: ChapterDraftOutcome = { proposals: [], unchanged: [] }
+      for (const draft of drafts.values()) {
+        const proposals = draft.proposals()
+        if (proposals.length) result.proposals.push(...proposals)
+        else result.unchanged.push(draft.target)
+      }
+      return result
     }
   }
 }

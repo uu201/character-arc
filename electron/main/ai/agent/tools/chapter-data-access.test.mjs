@@ -27,6 +27,7 @@ registerHooks({
   }
 })
 const { applyChapterEdit, computeChapterEdit } = await import('./chapter-data-access.ts')
+const { createCommitter } = await import('../../runtime-v2/committer.ts')
 const prepare = (sql) => db.prepare?.(sql) ?? db.prepareSync(sql)
 
 db.exec(`
@@ -118,6 +119,59 @@ test('章节正文在暂存后变化时拒绝写回，避免覆盖用户新内�
   )
   assert.equal(readChapterContent('chapter-stale'), '<p>用户后来改过的正文</p>')
   assert.equal(countVersions('chapter-stale'), 0)
+})
+
+test('局部暂存写回保留作者在其他位置的修改，并以当前正文创建备份', async () => {
+  const base = '<p>之前的开头</p><p>这里是一句旧台词。</p>'
+  const current = '<p>作者手改的开头</p><p>这里是一句旧台词。</p>'
+  const entityId = 'c-local-commit'
+  seedChapter('p-local-commit', entityId, current)
+  const commit = createCommitter({ resolveProjectId: () => 'p-local-commit' })
+  const start = base.indexOf('旧台词')
+  const change = {
+    id: 'local-proposal', sessionId: 'session-1', kind: 'chapter', action: 'update', entityId,
+    chapterHtml: { old: base, new: '新台词', range: { start, end: start + '旧台词'.length } }
+  }
+  const result = await commit(change)
+  assert.equal(result.ok, true)
+  assert.equal(readChapterContent(entityId), current.replace('旧台词', '新台词'))
+  assert.equal(prepare('SELECT content FROM chapter_versions WHERE chapter_id = ?').get(entityId).content, current)
+
+  const conflict = await commit(change)
+  assert.equal(conflict.errorCode, 'STALE_DATA')
+  assert.match(conflict.suggestion, /基于当前正文重新生成/)
+  assert.equal(readChapterContent(entityId), current.replace('旧台词', '新台词'))
+  assert.equal(countVersions(entityId), 1)
+})
+
+test('目标句已改动且旧句出现在另一段时，暂存写回报告冲突', async () => {
+  const base = '<p>旧句</p><p>另一段</p>'
+  const current = '<p>作者新句</p><p>旧句</p>'
+  const entityId = 'c-moved-clause'
+  seedChapter('p-moved-clause', entityId, current)
+  const commit = createCommitter({ resolveProjectId: () => 'p-moved-clause' })
+  const result = await commit({
+    id: 'clause-proposal', sessionId: 'session-1', kind: 'chapter', action: 'update', entityId,
+    chapterHtml: { old: base, new: '缩写', range: { start: 3, end: 5 } }
+  })
+  assert.equal(result.errorCode, 'STALE_DATA')
+  assert.equal(readChapterContent(entityId), current)
+  assert.equal(countVersions(entityId), 0)
+})
+
+test('两侧段落大幅改写时，中间未动的目标段仍可单独写回', async () => {
+  const base = `<p>${'旧'.repeat(600)}</p><p>他说了一句旧台词。</p><p>${'晚'.repeat(600)}</p>`
+  const current = `<p>${'新'.repeat(600)}</p><p>他说了一句旧台词。</p><p>${'早'.repeat(600)}</p>`
+  const entityId = 'c-large-surrounding-edits'
+  seedChapter('p-large-surrounding-edits', entityId, current)
+  const commit = createCommitter({ resolveProjectId: () => 'p-large-surrounding-edits' })
+  const start = base.indexOf('旧台词')
+  const result = await commit({
+    id: 'clause-proposal', sessionId: 'session-1', kind: 'chapter', action: 'update', entityId,
+    chapterHtml: { old: base, new: '缩写', range: { start, end: start + 3 } }
+  })
+  assert.equal(result.ok, true)
+  assert.equal(readChapterContent(entityId), current.replace('旧台词', '缩写'))
 })
 
 test('直接编辑也通过统一计算与事务提交，失败不产生空版本', async () => {

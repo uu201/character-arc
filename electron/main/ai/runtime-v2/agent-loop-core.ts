@@ -38,6 +38,7 @@ import type { Tool } from '../agent/tools/types'
 import type { RunAgentParams, RunAgentResult } from '../agent/run-agent'
 import type { ConversationManager } from './conversation-manager'
 import type { StagedChangesStore } from './staged-changes-store'
+import type { ChapterDraftOutcome, ChapterDraftTarget } from './tools/chapter-edit-draft'
 import { formatUnknownError } from '../error-message'
 import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
 import { createSkillInteractionTools } from './skill-interaction'
@@ -101,6 +102,7 @@ export type ToolFactory = (ctx: {
   turnId: string
   sessionId: string
   projectId: string
+  collectChapterDrafts: (outcome: () => ChapterDraftOutcome) => void
 }) => Tool[]
 
 /**
@@ -242,9 +244,8 @@ export class AgentLoopCore {
   }
 
   /** 订阅 StagedChangesStore：本轮 turn 内的变更 → staged_change 事件双写。 */
-  private subscribeStaged(sessionId: string, turnId: string, signal: AbortSignal): () => void {
+  private subscribeStaged(sessionId: string, turnId: string): () => void {
     return this.staged.subscribe((evt) => {
-      if (signal.aborted) return
       // 只关心属于本次 turn 的变更
       if (evt.type === 'removed') {
         // 硬删除不通过 event 表达，UI 走另一条通道
@@ -289,21 +290,40 @@ export class AgentLoopCore {
     const turnId = turn.id
     const sessionId = options.session.id
     options.onTurnCreated?.(turnId)
-    const unsubscribe = this.subscribeStaged(sessionId, turnId, options.signal)
+    const unsubscribe = this.subscribeStaged(sessionId, turnId)
 
     // 工厂形态在此展开为具体 tools，让 stage_* 闭包捕获 turnId/sessionId。
+    let chapterDrafts: (() => ChapterDraftOutcome) | undefined
     const availableTools: Tool[] = typeof options.tools === 'function'
       ? options.tools({
           turnId,
           sessionId,
-          projectId: options.session.projectId
+          projectId: options.session.projectId,
+          collectChapterDrafts: (outcome) => { chapterDrafts = outcome }
         })
       : options.tools
 
     // 补生成沿用本轮工具和权限，并携带实际工具结果，避免丢失刚读到的目标信息。
     const observations: string[] = []
     const taskTurnIds = [...new Set([...(options.resumeTask?.turnIds ?? []), turnId])]
-    const taskChanges = () => this.staged.list({ turnIds: taskTurnIds }, sessionId)
+    let unchangedChapters: ChapterDraftTarget[] = []
+    const taskChanges = () => {
+      const drafts = chapterDrafts?.()
+      return [
+        ...this.staged.listPreviews({ turnIds: taskTurnIds }, sessionId),
+        ...(drafts?.proposals ?? []).map((proposal) => ({ ...proposal, status: 'pending' as const })),
+        ...(drafts?.unchanged ?? unchangedChapters).map((target) => ({
+          ...target, kind: 'chapter' as const, action: 'update' as const, status: 'unchanged' as const
+        }))
+      ]
+    }
+    const persistChapterProposals = (): void => {
+      const outcome = chapterDrafts?.()
+      chapterDrafts = undefined
+      if (!outcome || !this.conversation.getTurn(turnId)) return
+      unchangedChapters = outcome.unchanged
+      for (const proposal of outcome.proposals) this.staged.add(proposal)
+    }
     const task = new TaskCheckpoint(
       options.resumeTask?.goal ?? options.turnInput.userMessage,
       taskChanges,
@@ -432,11 +452,19 @@ export class AgentLoopCore {
           throw new Error('本轮未生成任何暂存变更。自动补生成后模型仍声称已暂存，但系统未找到实际记录，请重试；本轮没有内容可供写回。')
         }
       }
+      persistChapterProposals()
       task.publish()
       const checkpoint = task.snapshot()
+      if (!pendingQuestion && unchangedChapters.length > 0 &&
+        this.staged.listPreviews({ turnId }, sessionId).length === 0 && claimsStagedChanges(finalText)) {
+        const note = '\n\n本轮章节正文没有净变化，因此没有生成待审阅的章节暂存项。'
+        finalText += note
+        stream.handlers.onTextDelta(note)
+      }
       const pendingSteps = checkpoint.steps.filter((step) => step.status === 'pending')
       if (!pendingQuestion && pendingSteps.length > 0) {
-        const notice = `\n\n【任务核验】实际已暂存 ${checkpoint.steps.length - pendingSteps.length}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
+        const stagedCount = checkpoint.steps.filter((step) => step.status === 'staged').length
+        const notice = `\n\n【任务核验】实际已暂存 ${stagedCount}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
         finalText += notice
         stream.handlers.onTextDelta(notice)
       } else if (!pendingQuestion && missingStaging && remainingSteps === 0) {
@@ -460,6 +488,12 @@ export class AgentLoopCore {
         content: finalText
       })
     } catch (e) {
+      try {
+        persistChapterProposals()
+        task.publish()
+      } catch (stagingError) {
+        e = stagingError
+      }
       // runAgent 抛错或被取消时没有返回值，仍需保存已接收的正文。
       finalText = stream.getText() || finalText
       stream.flush()

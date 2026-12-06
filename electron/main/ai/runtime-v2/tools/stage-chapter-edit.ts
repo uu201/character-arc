@@ -8,7 +8,6 @@
  * 工厂函数：AgentLoop 在 Turn 创建后调用，闭包捕获 sessionId/turnId。
  */
 
-import type { Tool } from '../../agent/tools/types'
 import {
   computeChapterEdit,
   listProjectChapters,
@@ -21,7 +20,7 @@ import {
 
 export type StageChapterEditToolDeps = Omit<CoreDeps, 'dataAccess'>
 
-export function makeStageChapterEditTool(deps: StageChapterEditToolDeps): Tool {
+export function makeStageChapterEditTool(deps: StageChapterEditToolDeps): ReturnType<typeof makeStageChapterEditToolCore> {
   return makeStageChapterEditToolCore({
     ...deps,
     dataAccess: {

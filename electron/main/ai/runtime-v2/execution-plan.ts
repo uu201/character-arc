@@ -163,13 +163,13 @@ export function createExecutionPlanner(
     })
 
     const toolFactory: ToolFactory = (ctx) => {
-      const stageChapterEdit = makeStageChapterEditTool({
+      const { tool: stageChapterEdit, outcome } = makeStageChapterEditTool({
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
         projectId: ctx.projectId,
-        stagedStore: stagedChangesStore,
         currentChapterId
       })
+      ctx.collectChapterDrafts(outcome)
       const stageChapterCreate = makeStageChapterCreateTool({
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,

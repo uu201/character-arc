@@ -21,7 +21,9 @@ import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-led
 const { createRuntimePlan } = await import('./planner.ts')
 const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
 const { makeRecentMessagesProvider } = await import('./providers/recent-messages.ts')
-import { StagedChangesStore } from './staged-changes-store.ts'
+const { StagedChangesStore } = await import('./staged-changes-store.ts')
+const { makeStageChapterEditToolCore } = await import('./tools/stage-chapter-edit-core.ts')
+const { computeChapterHtmlEdit } = await import('../agent/tools/chapter-edit-core.ts')
 import { normalizeTurnAttachments } from '../../../shared/assistant-runtime.ts'
 
 function makeConversation() {
@@ -484,6 +486,80 @@ test('声称已暂存但无实际记录时，同一轮自动补生成并核验�
   assert.equal(result.agentIterations, 3)
   assert.match(result.finalText, /暂存核验/)
   assert.ok(pushedEvents.some(({ event }) => event.kind === 'staged_change'))
+})
+
+test('章节草稿参与清单核验，本轮结束才发布最终提案', async () => {
+  const drafts = []
+  const controller = new AbortController()
+  let calls = 0
+  const { loop, staged, pushedEvents } = makeLoop(async ({ tools, ctx }) => {
+    calls++
+    const plan = tools.find((tool) => tool.definition.name === 'task_plan')
+    await plan.handler({ steps: [{ id: 'chapter', title: '润色', kind: 'chapter', action: 'update', entity_id: 'chapter-1' }] }, ctx)
+    await tools[0].handler({}, ctx)
+    assert.equal(staged.list().length, 0)
+    assert.ok(pushedEvents.some(({ event }) => event.kind === 'task_checkpoint' && event.checkpoint.steps[0].status === 'staged'))
+    assert.ok(!pushedEvents.some(({ event }) => event.kind === 'staged_change'))
+    return { finalText: '已暂存章节修改。', toolCalls: [], iterations: 1 }
+  })
+  const options = makeOptions(controller.signal)
+  options.tools = ({ turnId, sessionId, collectChapterDrafts }) => {
+    collectChapterDrafts(() => ({ proposals: drafts, unchanged: [] }))
+    return [{
+      definition: { name: 'stage_chapter_edit' },
+      handler: async () => {
+        drafts.push({
+          id: 'final-proposal', turnId, sessionId, kind: 'chapter', action: 'update',
+          entityId: 'chapter-1', entityTitle: '第一章', reason: '润色', before: '旧句', after: '新句'
+        })
+        return { content: '已暂存到草稿' }
+      }
+    }]
+  }
+  const result = await loop.run(options)
+  assert.equal(result.status, 'done')
+  assert.equal(calls, 1)
+  assert.equal(staged.list()[0].status, 'pending')
+  assert.deepEqual(result.taskCheckpoint.steps[0].changeIds, ['final-proposal'])
+  assert.deepEqual(pushedEvents.slice(-2).map(({ event }) => event.kind), ['staged_change', 'done'])
+})
+
+test('改回原文时完成章节核验，无论是否有清单都不触发自动补生成', async () => {
+  for (const withTaskPlan of [false, true]) {
+    let calls = 0
+    const original = '<p>他说了原句。</p>'
+    const { loop, staged } = makeLoop(async ({ tools, ctx }) => {
+      calls++
+      const edit = tools.find((tool) => tool.definition.name === 'stage_chapter_edit')
+      if (withTaskPlan) {
+        const plan = tools.find((tool) => tool.definition.name === 'task_plan')
+        await plan.handler({ steps: [{ id: 'chapter', title: '试改后还原', kind: 'chapter', action: 'update', entity_id: 'chapter-1' }] }, ctx)
+      }
+      await edit.handler({ operation: 'replace', search: '原句', content: '临时句', reason: '试改' }, ctx)
+      const restored = await edit.handler({ operation: 'replace', search: '临时句', content: '原句', reason: '还原' }, ctx)
+      assert.match(restored.content, /没有可审阅的正文差异/)
+      return { finalText: '已暂存章节修改。', toolCalls: [], iterations: 1 }
+    })
+    const options = makeOptions(new AbortController().signal)
+    options.tools = ({ turnId, sessionId, projectId, collectChapterDrafts }) => {
+      const { tool, outcome } = makeStageChapterEditToolCore({
+        sessionId, turnId, projectId, currentChapterId: 'chapter-1', dataAccess: {
+          async readChapterFromDb() { return { id: 'chapter-1' } },
+          async computeChapterEdit(_projectId, _chapterId, edit, oldContent = original) {
+            return { ...computeChapterHtmlEdit(oldContent, edit), oldContent, chapterTitle: '第一章' }
+          }
+        }
+      })
+      collectChapterDrafts(outcome)
+      return [tool]
+    }
+    const result = await loop.run(options)
+    assert.equal(result.status, 'done')
+    assert.equal(calls, 1)
+    assert.equal(staged.list().length, 0)
+    assert.match(result.finalText, /没有生成待审阅的章节暂存项/)
+    if (withTaskPlan) assert.equal(result.taskCheckpoint.steps[0].status, 'unchanged')
+  }
 })
 
 test('补生成仍虚报成功时最多重试一次，并以错误结束', async () => {

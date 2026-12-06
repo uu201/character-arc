@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { StagedChangesStore } from './staged-changes-store.ts'
 import { toStageResponse } from './stage-response.ts'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(specifier === './stage-response' ? './stage-response.ts' : specifier, context)
+  }
+})
+const { StagedChangesStore } = await import('./staged-changes-store.ts')
 
 function createDatabase() {
   const db = new DatabaseSync(':memory:')
@@ -325,18 +332,18 @@ test('批量写回跳过已取消确认的排队项，保护正在写回和已�
   assert.equal(store.get(second.id)?.status, 'pending')
 })
 
-test('忽略前序章节修改时同步忽略依赖它的后续修改', () => {
+test('删除前序章节修改时保留已确认的后续项', () => {
   const store = new StagedChangesStore()
   const first = store.add(makeChapterChange('session-a', '第一次修改', '<p>原文</p>', '<p>第一次</p>'))
   const second = store.add(makeChapterChange('session-a', '第二次修改', '<p>第一次</p>', '<p>第二次</p>'))
   store.accept([second.id])
 
-  assert.deepEqual(store.reject([first.id]).map((item) => item.id), [second.id, first.id])
+  assert.deepEqual(store.reject([first.id]).map((item) => item.id), [first.id])
   assert.equal(store.get(first.id)?.status, 'rejected')
-  assert.equal(store.get(second.id)?.status, 'rejected')
+  assert.equal(store.get(second.id)?.status, 'accepted')
 })
 
-test('批量拒绝和写回只扫描一次章节依赖，完整提案按顺序读取', async () => {
+test('删除只读取选中项，旧快照写回只扫描一次依赖', async () => {
   const db = createDatabase()
   let dependencyReads = 0
   let detailReads = 0
@@ -362,11 +369,11 @@ test('批量拒绝和写回只扫描一次章节依赖，完整提案按顺序�
     const other = store.add(makeChapterChange('session-b', '其他会话', body(0), body(1)))
     const ids = changes.map((change) => change.id)
 
-    const rejected = store.reject([ids[0]], true)
-    assert.deepEqual(rejected.map((change) => change.id), [...ids].reverse())
+    const rejected = store.reject([ids[0], ids[1], ids[0]], true)
+    assert.deepEqual(rejected.map((change) => change.id), ids.slice(0, 2))
     assert.ok(rejected.every((change) => change.detailLoaded === false && !change.chapterHtml))
-    assert.equal(dependencyReads, count)
-    assert.equal(detailReads, count)
+    assert.equal(dependencyReads, 0)
+    assert.equal(detailReads, 2)
     assert.equal(store.get(other.id).status, 'pending')
 
     store.accept(ids)
@@ -434,6 +441,12 @@ test('写回后续章节提案时提示先处理尚未确认的前序提案', as
   assert.equal(failed.retryable, true)
   assert.equal(content, '<p>原文</p>')
   assert.equal(store.get(first.id)?.status, 'pending')
+  assert.equal(store.get(second.id)?.status, 'accepted')
+
+  store.reject([first.id])
+  const [deletedDependency] = await store.commit(committer, { sessionId: 'session-a' })
+  assert.match(deletedDependency.suggestion, /基于当前正文重新生成/)
+  assert.equal(deletedDependency.retryable, false)
   assert.equal(store.get(second.id)?.status, 'accepted')
 
   store.accept([first.id])

@@ -35,7 +35,7 @@ export interface StageChangeInput {
   reason: string
   before: string
   after: string
-  chapterHtml?: { old: string; new: string }
+  chapterHtml?: StagedChange['chapterHtml']
   entityPayload?: Record<string, unknown>
   candidates?: StagedChangeCandidate[]
   /** 是否处于 streaming 中；工具 finalize 时改为 pending。默认 false（直接 pending）。 */
@@ -101,7 +101,6 @@ export type StagedChangeReference = Pick<StagedChange, 'sessionId' | 'entityId' 
 type ChapterDependencies = {
   revision: number
   previous: Map<string, string>
-  next: Map<string, string[]>
 }
 
 const PREVIEW_COLUMNS = `
@@ -367,7 +366,7 @@ export class StagedChangesStore {
     const key = JSON.stringify([change.sessionId, change.entityId])
     const cached = cache.get(key)
     if (cached?.revision === this.dependencyRevision) return cached
-    const dependencies: ChapterDependencies = { revision: this.dependencyRevision, previous: new Map(), next: new Map() }
+    const dependencies: ChapterDependencies = { revision: this.dependencyRevision, previous: new Map() }
     cache.set(key, dependencies)
     if (!change.entityId) return dependencies
 
@@ -378,14 +377,9 @@ export class StagedChangesStore {
       const html = this.stmts
         ? parseJson<StagedChange['chapterHtml']>(String(this.stmts.getChapterHtml.get(id)?.chapter_html_json ?? ''), undefined)
         : this.get(id)?.chapterHtml
-      if (typeof html?.old !== 'string' || typeof html.new !== 'string') continue
+      if (!html || html.range || typeof html.old !== 'string' || typeof html.new !== 'string') continue
       const previous = latestByResult.get(fingerprint(html.old))
-      if (previous) {
-        dependencies.previous.set(id, previous)
-        const dependents = dependencies.next.get(previous) ?? []
-        dependents.push(id)
-        dependencies.next.set(previous, dependents)
-      }
+      if (previous) dependencies.previous.set(id, previous)
       latestByResult.set(fingerprint(html.new), id)
     }
     return dependencies
@@ -410,34 +404,17 @@ export class StagedChangesStore {
     return changed
   }
 
-  /** 批量拒绝。忽略前序章节修改时同步忽略依赖它的后续修改。 */
+  /** 只删除用户选中的暂存项。 */
   reject(ids: readonly string[], preview = false): StagedChange[] {
     const changed: StagedChange[] = []
-    const visited = new Set<string>()
-    const cache = new Map<string, ChapterDependencies>()
-    for (const rootId of ids) {
-      const root = this.items.get(rootId) ?? this.get(rootId)
-      if (!root) continue
-      const { next } = this.chapterDependencies(root, cache)
-      const stack = [{ id: rootId, expanded: false }]
-      while (stack.length > 0) {
-        const { id, expanded } = stack.pop()!
-        if (expanded) {
-          const change = this.transition(id, (c) => {
-            if (c.status !== 'pending' && c.status !== 'accepted') return false
-            c.status = 'rejected'
-            return true
-          })
-          if (change) changed.push(preview ? toStageResponse(change) : change)
-        } else if (!visited.has(id)) {
-          visited.add(id)
-          stack.push({ id, expanded: true })
-          const dependents = next.get(id) ?? []
-          for (let index = dependents.length - 1; index >= 0; index--) {
-            stack.push({ id: dependents[index], expanded: false })
-          }
-        }
-      }
+    for (const id of new Set(ids)) {
+      if (this.commitsInFlight.has(id)) continue
+      const change = this.transition(id, (c) => {
+        if (c.status !== 'pending' && c.status !== 'accepted') return false
+        c.status = 'rejected'
+        return true
+      })
+      if (change) changed.push(preview ? toStageResponse(change) : change)
     }
     return changed
   }
@@ -492,7 +469,7 @@ export class StagedChangesStore {
           return true
         })
       } else if (
-        change.chapterHtml &&
+        change.chapterHtml && !change.chapterHtml.range &&
         (result.errorCode === 'STALE_DATA' || result.error?.includes('暂存后已发生变化'))
       ) {
         const dependencyId = this.chapterDependencies(change, cache).previous.get(change.id)
@@ -503,9 +480,9 @@ export class StagedChangesStore {
             errorCode: 'STALE_DATA',
             message: '这项修改基于尚未写回的前序修改。',
             suggestion: dependency.status === 'rejected'
-              ? '请先从「已删除」恢复并写回前序修改，再重试这项。'
+              ? '前序修改已删除。可保留这项供对照，并请 AI 基于当前正文重新生成。'
               : '请先确认并写回前序修改，再重试这项。',
-            retryable: true
+            retryable: dependency.status !== 'rejected'
           }
         }
       }

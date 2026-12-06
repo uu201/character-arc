@@ -106,7 +106,7 @@ export type TurnStatus =
   | 'canceled'
   | 'error'
 
-/** 批量修改的目标清单；完成状态仅由实际暂存记录核验。 */
+/** 批量修改的目标清单；由暂存结果核验。 */
 export interface AssistantTaskStep {
   id: string
   title: string
@@ -114,7 +114,7 @@ export interface AssistantTaskStep {
   action: StagedChangeAction
   entityId?: string
   entityTitle?: string
-  status: 'pending' | 'staged'
+  status: 'pending' | 'staged' | 'unchanged'
   changeIds: string[]
 }
 
@@ -211,8 +211,8 @@ export interface StagedChange {
   /** diff 用的纯文本（HTML/Markdown 已 strip）。before 为空表示 create。 */
   before: string
   after: string
-  /** 章节类专用：完整 HTML 前后态，用于最终 commit 时写回。 */
-  chapterHtml?: { old: string; new: string }
+  /** 有 range 时，new 是替换片段，range 是在 old 全章中的 UTF-16 偏移。其他变更保存整章前后态。 */
+  chapterHtml?: { old: string; new: string; range?: { start: number; end: number } }
   /** 结构化实体载荷。设定类变更 commit 时用，UI 只需要展示 before/after。 */
   entityPayload?: Record<string, unknown>
   /** update 目标未匹配时的候选实体列表，供用户手动绑定。 */

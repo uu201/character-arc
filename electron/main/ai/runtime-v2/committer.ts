@@ -13,7 +13,8 @@ import type {
 import { ensureWorkspaceDb } from '../../workspace-store'
 import { insertChapterAtVolumeEnd } from '../../chapter-order'
 import type { WorkflowDocumentKey } from '../../workspace-types'
-import { commitChapterEdit } from '../agent/tools/chapter-data-access'
+import { commitChapterEdit, readChapterFromDb } from '../agent/tools/chapter-data-access'
+import { applyChapterProposal } from './chapter-proposal'
 import type { StagedChangeCommitter } from './staged-changes-store'
 import { deleteStoryStateRecords, isStoryStateEntityType } from '../../story-state-management'
 
@@ -795,12 +796,25 @@ async function commitChapter(
     return { changeId: change.id, ok: false, error: '章节正文变更缺少 chapterHtml' }
   }
   try {
-    await commitChapterEdit(
-      projectId,
-      change.entityId,
-      change.chapterHtml.old,
-      change.chapterHtml.new
-    )
+    let { old: oldContent, new: newContent } = change.chapterHtml
+    if (change.chapterHtml.range) {
+      const chapter = await readChapterFromDb(projectId, change.entityId)
+      if (!chapter) return { changeId: change.id, ok: false, error: '章节不存在' }
+      oldContent = chapter.content
+      const result = applyChapterProposal(oldContent, change.chapterHtml)
+      if (result === null) {
+        return {
+          changeId: change.id,
+          ok: false,
+          errorCode: 'STALE_DATA',
+          message: '这项修改在当前正文中无法准确定位，正文未写回。',
+          suggestion: '暂存项仍可供对照。请基于当前正文重新生成这项修改。',
+          retryable: false
+        }
+      }
+      newContent = result
+    }
+    await commitChapterEdit(projectId, change.entityId, oldContent, newContent)
     return { changeId: change.id, ok: true, entityId: change.entityId }
   } catch (e) {
     return {

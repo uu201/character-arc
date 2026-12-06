@@ -438,7 +438,8 @@ export function useAssistant(options: UseAssistantOptions) {
         case 'task_checkpoint': {
           const steps = evt.checkpoint.steps
           const stagedCount = steps.filter((step) => step.status === 'staged').length
-          activityText = `任务进度：已暂存 ${stagedCount}/${steps.length} 项`
+          const unchangedCount = steps.filter((step) => step.status === 'unchanged').length
+          activityText = `任务进度：已暂存 ${stagedCount}/${steps.length} 项${unchangedCount ? `，${unchangedCount} 项正文无变化` : ''}`
           break
         }
         case 'agent_status': {

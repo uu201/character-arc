@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import ts from 'typescript'
 import * as management from '../../../story-state-management.ts'
 import { applyStateDelta, initStoryStateSchema, normalizeStateDelta, buildStoryStateContext } from '../../../story-state-store.ts'
-import { StagedChangesStore } from '../staged-changes-store.ts'
 import * as runtimeTypes from '../../../../shared/assistant-runtime.ts'
+import * as chapterProposal from '../chapter-proposal.ts'
 
 const require = createRequire(import.meta.url)
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(specifier === './stage-response' ? './stage-response.ts' : specifier, context)
+  }
+})
+const { StagedChangesStore } = await import('../staged-changes-store.ts')
 
 // 转译真实模块并注入数据库依赖，避免测试启动 Electron 应用或打开用户数据库。
 function loadModule(path, dependencies) {
@@ -60,6 +66,7 @@ function setup() {
     '../../workspace-store': { ensureWorkspaceDb: async () => db },
     '../../chapter-order': { insertChapterAtVolumeEnd: () => { throw new Error('不应新增章节') } },
     '../../story-state-management': management,
+    './chapter-proposal': chapterProposal,
     '../agent/tools/chapter-data-access': { commitChapterEdit: () => { throw new Error('不应修改章节') } }
   })
   const committer = createCommitter({ resolveProjectId: () => 'project-a' })

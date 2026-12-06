@@ -2,7 +2,7 @@ import { ensureWorkspaceDb } from '../../../workspace-store'
 import { commitChapterEditInDb } from './chapter-commit'
 import { stripHtmlTags } from './chapter-html-edit'
 import { executeChapterEdit } from './chapter-edit-executor'
-import type { ChapterEdit } from './chapter-edit-core'
+import type { ChapterEdit, ChapterHtmlEditResult } from './chapter-edit-core'
 
 export type { ChapterEdit } from './chapter-edit-core'
 
@@ -184,7 +184,7 @@ export async function computeChapterEdit(
   edit: ChapterEdit,
   overrideContent?: string,
   signal?: AbortSignal
-): Promise<{ oldContent: string; newContent: string; preview: string; chapterTitle: string; beforeFragment: string; afterFragment: string }> {
+): Promise<ChapterHtmlEditResult & { oldContent: string; chapterTitle: string }> {
   signal?.throwIfAborted()
   const db = await ensureWorkspaceDb()
   signal?.throwIfAborted()

@@ -202,6 +202,12 @@ function buildWhitespaceInsensitiveIndex(text: string): { value: string; indexMa
 
 type PlainTextRangeResult = { start: number; end: number } | 'ambiguous' | null
 
+export type ChapterHtmlSplice = { start: number; end: number; html: string }
+
+export function applyChapterHtmlSplice(html: string, splice: ChapterHtmlSplice): string {
+  return html.slice(0, splice.start) + splice.html + html.slice(splice.end)
+}
+
 type RevisionMarkBoundary = {
   openStart: number
   openEnd: number
@@ -209,7 +215,11 @@ type RevisionMarkBoundary = {
   closeEnd: number
 }
 
-function findContainingRevisionMark(html: string, start: number, end: number): RevisionMarkBoundary | null {
+function findRevisionMarkBoundaries(html: string, start: number, end: number): {
+  left?: RevisionMarkBoundary
+  right?: RevisionMarkBoundary
+} {
+  const boundaries: { left?: RevisionMarkBoundary; right?: RevisionMarkBoundary } = {}
   const stack: Array<{ start: number; end: number; revision: boolean }> = []
   const tags = /<\/?mark\b[^>]*>/gi
   let match: RegExpExecArray | null
@@ -224,20 +234,17 @@ function findContainingRevisionMark(html: string, start: number, end: number): R
       continue
     }
     const open = stack.pop()
-    if (
-      open?.revision &&
-      open.end <= start &&
-      match.index >= end
-    ) {
-      return {
-        openStart: open.start,
-        openEnd: open.end,
-        closeStart: match.index,
-        closeEnd: tags.lastIndex
-      }
+    if (!open?.revision) continue
+    const boundary = {
+      openStart: open.start,
+      openEnd: open.end,
+      closeStart: match.index,
+      closeEnd: tags.lastIndex
     }
+    if (open.end <= start && start < match.index) boundaries.left = boundary
+    if (open.end < end && end <= match.index) boundaries.right = boundary
   }
-  return null
+  return boundaries
 }
 
 function findUniqueStart(text: string, target: string): number | 'ambiguous' | null {
@@ -271,12 +278,13 @@ function findPlainTextRange(plain: string, search: string): PlainTextRangeResult
   }
 }
 
-export function replaceInHtml(
+export function resolveChapterReplacement(
   html: string,
   search: string,
   replacement: string,
-  revision?: ChapterRevisionMetadata
-): string {
+  revision?: ChapterRevisionMetadata,
+  trimSearchContext = false
+): ChapterHtmlSplice | null {
   const index = buildHtmlTextIndex(html)
   const range = findPlainTextRange(index.value, search)
   if (range === 'ambiguous') {
@@ -285,21 +293,59 @@ export function replaceInHtml(
   if (!range) {
     throw new Error(`Could not find target text: "${search.slice(0, 50)}..."`)
   }
+  let originalText = index.value.slice(range.start, range.end)
+  let inlineHtml = textToInlineHtml(replacement)
+  const replacementIndex = buildHtmlTextIndex(inlineHtml)
+  if (revision && originalText === replacementIndex.value) return null
+  if (trimSearchContext) {
+    const oldChars = Array.from(originalText)
+    const newChars = Array.from(replacementIndex.value)
+    let head = 0
+    let tail = 0
+    while (head < oldChars.length && oldChars[head] === newChars[head]) head++
+    while (tail < oldChars.length - head && tail < newChars.length - head &&
+      oldChars[oldChars.length - tail - 1] === newChars[newChars.length - tail - 1]) tail++
+    // Pure insertion needs one unchanged character as its positioning anchor.
+    if (head + tail === oldChars.length) {
+      if (head > 0) head--
+      else if (tail > 0) tail--
+    }
+    const prefixLength = oldChars.slice(0, head).join('').length
+    const suffixLength = tail ? oldChars.slice(-tail).join('').length : 0
+    range.start += prefixLength
+    range.end -= suffixLength
+    originalText = index.value.slice(range.start, range.end)
+    const newEnd = replacementIndex.value.length - suffixLength
+    inlineHtml = prefixLength === newEnd ? '' : inlineHtml.slice(
+      replacementIndex.htmlStarts[prefixLength], replacementIndex.htmlEnds[newEnd - 1]
+    )
+  }
   const htmlStart = index.htmlStarts[range.start]
   const htmlEnd = index.htmlEnds[range.end - 1]
-  const originalText = index.value.slice(range.start, range.end)
-  const inlineHtml = textToInlineHtml(replacement)
-  if (revision && originalText === buildHtmlTextIndex(inlineHtml).value) return html
   const replacementHtml = markChapterTextChanges(inlineHtml, originalText, revision)
-  const containingRevision = findContainingRevisionMark(html, htmlStart, htmlEnd)
-  if (containingRevision) {
-    return html.slice(0, containingRevision.openStart) +
-      html.slice(containingRevision.openEnd, htmlStart) +
-      replacementHtml +
-      html.slice(htmlEnd, containingRevision.closeStart) +
-      html.slice(containingRevision.closeEnd)
+  const { left, right } = findRevisionMarkBoundaries(html, htmlStart, htmlEnd)
+  if (left && left === right) {
+    return {
+      start: left.openStart,
+      end: left.closeEnd,
+      html: html.slice(left.openEnd, htmlStart) + replacementHtml + html.slice(htmlEnd, left.closeStart)
+    }
   }
-  return html.slice(0, htmlStart) + replacementHtml + html.slice(htmlEnd)
+  const before = left && left.openEnd < htmlStart ? html.slice(left.openStart, htmlStart) + '</mark>' : ''
+  const after = right && htmlEnd < right.closeStart
+    ? html.slice(right.openStart, right.openEnd) + html.slice(htmlEnd, right.closeEnd)
+    : ''
+  return { start: left?.openStart ?? htmlStart, end: right?.closeEnd ?? htmlEnd, html: before + replacementHtml + after }
+}
+
+export function replaceInHtml(
+  html: string,
+  search: string,
+  replacement: string,
+  revision?: ChapterRevisionMetadata
+): string {
+  const splice = resolveChapterReplacement(html, search, replacement, revision)
+  return splice ? applyChapterHtmlSplice(html, splice) : html
 }
 
 /** 整章替换：显式操作才会调用，不依赖原文定位，输出标准段落 HTML。 */
@@ -311,13 +357,13 @@ export function replaceAllInHtml(
   return markChapterTextChanges(textToHtmlParagraphs(replacement), buildHtmlTextIndex(html).value, revision)
 }
 
-export function insertInHtml(
+export function resolveChapterInsertion(
   html: string,
   search: string,
   insertion: string,
   position: 'before' | 'after',
   revision?: ChapterRevisionMetadata
-): string {
+): ChapterHtmlSplice {
   const index = buildHtmlTextIndex(html)
   const range = findPlainTextRange(index.value, search)
   if (range === 'ambiguous') {
@@ -326,17 +372,37 @@ export function insertInHtml(
   if (!range) {
     throw new Error(`Could not find anchor text: "${search.slice(0, 50)}..."`)
   }
-  const anchorIdx = position === 'before'
-    ? index.htmlStarts[range.start]
-    : index.htmlEnds[range.end - 1]
+  const start = index.htmlStarts[range.start]
+  const end = index.htmlEnds[range.end - 1]
+  const anchor = html.slice(start, end)
   const insertionHtml = textToInlineHtml(insertion, revision)
-  const separatedInsertion = position === 'before'
-    ? `${insertionHtml}<br>`
-    : `<br>${insertionHtml}`
-  return html.slice(0, anchorIdx) + separatedInsertion + html.slice(anchorIdx)
+  return {
+    start,
+    end,
+    html: position === 'before' ? `${insertionHtml}<br>${anchor}` : `${anchor}<br>${insertionHtml}`
+  }
+}
+
+export function insertInHtml(
+  html: string,
+  search: string,
+  insertion: string,
+  position: 'before' | 'after',
+  revision?: ChapterRevisionMetadata
+): string {
+  return applyChapterHtmlSplice(html, resolveChapterInsertion(html, search, insertion, position, revision))
 }
 
 export function joinChapterBlocks(current: string, addition: string, position: 'start' | 'end'): string {
-  if (!stripHtmlTags(current)) return addition
-  return position === 'start' ? addition + current : current + addition
+  return applyChapterHtmlSplice(current, resolveChapterBlockInsertion(current, addition, position))
+}
+
+export function resolveChapterBlockInsertion(
+  current: string,
+  addition: string,
+  position: 'start' | 'end'
+): ChapterHtmlSplice {
+  if (!stripHtmlTags(current)) return { start: 0, end: current.length, html: addition }
+  const offset = position === 'start' ? 0 : current.length
+  return { start: offset, end: offset, html: addition }
 }
