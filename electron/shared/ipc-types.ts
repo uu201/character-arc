@@ -12,6 +12,11 @@ export interface IpcPayloadResult<T = unknown> {
   payload?: T
 }
 
+export interface WorkspaceLoadProgress {
+  message: string
+  percent: number
+}
+
 export interface AppSettingsPayload extends AssistantExecutionSettings {
   provider: string
   model: string
@@ -133,6 +138,7 @@ export type ChapterMutationEvent =
 
 export const IPC_CHANNELS = {
   LOAD_WORKSPACE: 'characterarc:load-workspace',
+  WORKSPACE_LOAD_PROGRESS: 'characterarc:workspace-load-progress',
   SAVE_WORKSPACE: 'characterarc:save-workspace',
   SAVE_APP_SETTINGS: 'characterarc:save-app-settings',
   SAVE_CHAPTERS: 'characterarc:save-chapters',

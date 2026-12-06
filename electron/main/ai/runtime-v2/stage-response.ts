@@ -1,6 +1,6 @@
 import type { StagedChange } from '@shared/assistant-runtime'
 
-const STAGE_PREVIEW_LENGTH = 1200
+export const STAGE_PREVIEW_LENGTH = 1200
 
 export function toStageResponse(change: StagedChange, detail?: boolean): StagedChange
 export function toStageResponse(change: null | undefined, detail?: boolean): null

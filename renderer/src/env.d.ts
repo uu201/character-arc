@@ -240,6 +240,9 @@ declare global {
         payload?: unknown
         error?: string
       }>
+      onWorkspaceLoadProgress: (
+        callback: (progress: import('@shared/ipc-types').WorkspaceLoadProgress) => void
+      ) => () => void
       saveWorkspace: (payload: unknown) => Promise<{
         success: boolean
         error?: string

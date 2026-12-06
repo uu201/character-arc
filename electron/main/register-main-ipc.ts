@@ -10,7 +10,8 @@ import {
   type DatabaseBackupSummary,
   type SaveChapterOrderRequest,
   type SaveChaptersRequest,
-  type SaveWorkspaceEntitiesRequest
+  type SaveWorkspaceEntitiesRequest,
+  type WorkspaceLoadProgress
 } from '@shared/ipc-types'
 
 import type { AiTaskPayload, ReferenceStyleAnalysisResult, ReferenceStyleChunkResult } from './ai/shared-types'
@@ -25,6 +26,7 @@ import { fetchQidianRank } from './qidian-rank'
 import { fetchQimaoTrends } from './qimao-trends'
 import { fetchZonghengTrends } from './zongheng-trends'
 import { getWorkspaceDirPath, WORKSPACE_SCHEMA_VERSION } from './workspace-store'
+import { stagedChangesStore } from './ai/runtime-v2/staged-changes-store'
 import {
   createWorkspaceManualBackup,
   deleteWorkspaceDatabaseBackup,
@@ -147,7 +149,7 @@ type RegisterMainIpcHandlersDeps = {
   getWorkspaceDbIfInitialized: () => DatabaseSync | null
   closeWorkspaceDbForRollback: () => void
   readWorkspaceSnapshot: (db: DatabaseSync) => unknown
-  readWorkspaceSnapshotForRenderer: (db: DatabaseSync) => unknown
+  readWorkspaceSnapshotForRenderer: (db: DatabaseSync, onProgress?: (progress: WorkspaceLoadProgress) => void) => unknown
   writeWorkspaceSnapshot: (db: DatabaseSync, payload: unknown) => void
   writeChapterRows: (db: DatabaseSync, payload: SaveChaptersRequest) => void
   writeChapterOrder: (db: DatabaseSync, payload: SaveChapterOrderRequest) => void
@@ -416,6 +418,7 @@ export function registerMainIpcHandlers(deps: RegisterMainIpcHandlersDeps): void
       })
       sendProgress({ phase: 'syncing', message: '正在刷新工作区数据...', percent: 96 })
       const db = await deps.ensureWorkspaceDb()
+      stagedChangesStore.reloadFromDatabase()
       const workspace = deps.readWorkspaceSnapshotForRenderer(db)
       if (workspace) {
         deps.setLatestWorkspaceSnapshot(workspace)
@@ -1450,17 +1453,23 @@ export function registerMainIpcHandlers(deps: RegisterMainIpcHandlersDeps): void
     }
   })
 
-  ipcMain.handle('characterarc:load-workspace', async () => {
+  ipcMain.handle(IPC_CHANNELS.LOAD_WORKSPACE, async (event) => {
+    const report = (progress: WorkspaceLoadProgress): void => {
+      if (!event.sender.isDestroyed()) event.sender.send(IPC_CHANNELS.WORKSPACE_LOAD_PROGRESS, progress)
+    }
     try {
+      report({ percent: 4, message: '正在打开本地数据库…' })
       const db = await deps.ensureWorkspaceDb()
-      const workspace = deps.readWorkspaceSnapshotForRenderer(db)
+      if (event.sender.isDestroyed()) return { success: false, payload: null }
+      const workspace = deps.readWorkspaceSnapshotForRenderer(db, report)
 
       if (!workspace) {
-        return { success: false, payload: null }
+        return { success: false, payload: null, error: '未能读取工作区设置。' }
       }
 
       deps.setLatestWorkspaceSnapshot(workspace)
       nativeTheme.themeSource = (workspace as { appSettings?: { darkMode?: boolean } }).appSettings?.darkMode ? 'dark' : 'light'
+      report({ percent: 94, message: '正在将工作区载入界面…' })
 
       return {
         success: true,

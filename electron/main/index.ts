@@ -163,27 +163,27 @@ async function syncCommittedStageChanges(changes: CommittedStageChange[]): Promi
     return
   }
 
-  const chapterIdsByProject = new Map<string, string[]>()
+  const chapterIdsByProject = new Map<string, Set<string>>()
   for (const { change, projectId } of changes) {
-    const chapterIds = chapterIdsByProject.get(projectId) ?? []
-    chapterIds.push(change.entityId as string)
+    const chapterIds = chapterIdsByProject.get(projectId) ?? new Set<string>()
+    chapterIds.add(change.entityId as string)
     chapterIdsByProject.set(projectId, chapterIds)
   }
 
   const db = await ensureWorkspaceDb()
-  const mutations: ChapterMutationEvent[] = []
+  const batchSize = 32
   for (const [projectId, chapterIds] of chapterIdsByProject) {
-    const payload = readChapterMutationPayload(db, projectId, chapterIds)
-    if (!payload) {
-      await refreshWorkspaceSnapshot()
-      return
+    const ids = [...chapterIds]
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const payload = readChapterMutationPayload(db, projectId, ids.slice(offset, offset + batchSize))
+      if (!payload) {
+        await refreshWorkspaceSnapshot()
+        return
+      }
+      const mutation: ChapterMutationEvent = { kind: 'upsert', ...payload }
+      applyChapterMutationToLatestSnapshot(mutation)
+      windowManager.broadcastWindowEvent('characterarc:chapter-mutation-event', mutation)
     }
-    mutations.push({ kind: 'upsert', ...payload })
-  }
-
-  for (const mutation of mutations) {
-    applyChapterMutationToLatestSnapshot(mutation)
-    windowManager.broadcastWindowEvent('characterarc:chapter-mutation-event', mutation)
   }
 }
 
@@ -688,7 +688,7 @@ registerMainIpcHandlers({
   getWorkspaceDbIfInitialized,
   closeWorkspaceDbForRollback,
   readWorkspaceSnapshot,
-  readWorkspaceSnapshotForRenderer: (db) => readWorkspaceSnapshot(db, { includeChapterContent: false }),
+  readWorkspaceSnapshotForRenderer: (db, onProgress) => readWorkspaceSnapshot(db, { includeChapterContent: false, onProgress }),
   writeWorkspaceSnapshot: (db, payload) => writeWorkspaceSnapshot(db, payload as WorkspacePayload),
   writeChapterRows,
   writeChapterOrder,

@@ -11,7 +11,6 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
-import type { StagedChange } from '@shared/assistant-runtime'
 import type { WorkspacePayload } from '../../workspace-types'
 import { contextBuilder } from './context-builder'
 import { registerAssistantIpcHandlers } from './ipc'
@@ -19,6 +18,7 @@ import { createExecutionPlanner } from './execution-plan'
 import { createCommitter } from './committer'
 import { registerBuiltinProviders } from './providers'
 import { getSharedConversation, peekSharedConversation } from './state'
+import type { StagedChangeReference } from './staged-changes-store'
 
 export interface BootstrapAssistantRuntimeDeps {
   /** 首次调用时 ensure schema，返回 DatabaseSync 实例。 */
@@ -34,7 +34,7 @@ export interface BootstrapAssistantRuntimeDeps {
 }
 
 export interface CommittedStageChange {
-  change: StagedChange
+  change: StagedChangeReference
   projectId: string
 }
 

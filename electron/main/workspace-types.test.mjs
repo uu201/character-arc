@@ -82,7 +82,11 @@ test('助手执行预算在数据库保存、完整快照和重启后保留，�
   try {
     let db = await ensureWorkspaceDb()
     writeAppSettingsRow(db, limits, { theme: 'ocean', selectedProjectId: '' })
-    assertLimits(readWorkspaceSnapshot(db).appSettings)
+    const emptyProgress = []
+    const emptyWorkspace = readWorkspaceSnapshot(db, { onProgress: (step) => emptyProgress.push(step.percent) })
+    assertLimits(emptyWorkspace.appSettings)
+    assert.deepEqual(emptyWorkspace.projects, [])
+    assert.deepEqual(emptyProgress, [12, 25, 55, 72, 86])
 
     const snapshot = normalizeWorkspacePayload({
       theme: 'ocean',
@@ -92,7 +96,14 @@ test('助手执行预算在数据库保存、完整快照和重启后保留，�
       appSettings: limits
     })
     writeWorkspaceSnapshot(db, snapshot)
-    assertLimits(readWorkspaceSnapshot(db).appSettings)
+    const populatedProgress = []
+    const loadedWorkspace = readWorkspaceSnapshot(db, {
+      includeChapterContent: false,
+      onProgress: (step) => populatedProgress.push(step.percent)
+    })
+    assertLimits(loadedWorkspace.appSettings)
+    assert.equal(loadedWorkspace.projects[0].id, 'project-1')
+    assert.deepEqual(populatedProgress, [12, 25, 40, 50, 60, 72, 86])
     closeWorkspaceDbForRollback()
     db = await ensureWorkspaceDb()
     assertLimits(readWorkspaceSnapshot(db).appSettings)
@@ -105,6 +116,15 @@ test('助手执行预算在数据库保存、完整快照和重启后保留，�
     assert.equal(migrated.appSettings.assistantMaxSteps, 16)
     assert.equal(migrated.appSettings.assistantMaxReadToolCalls, 0)
     assert.equal(migrated.appSettings.assistantMaxSearchToolCalls, 0)
+
+    db.exec('DELETE FROM app_settings WHERE id = 1')
+    const workspaceWithoutSettings = readWorkspaceSnapshot(db, { includeChapterContent: false })
+    assert.equal(workspaceWithoutSettings.theme, 'ocean')
+    assert.equal(workspaceWithoutSettings.selectedProjectId, 'project-1')
+    assert.equal(workspaceWithoutSettings.projects[0].title, '测试项目')
+    assert.ok(workspaceWithoutSettings.workspaces['project-1'])
+    assert.equal(workspaceWithoutSettings.appSettings.assistantMaxSteps, 16)
+    assert.equal(db.prepare('SELECT id FROM app_settings WHERE id = 1').get(), undefined)
   } finally {
     closeWorkspaceDbForRollback()
     if (previousDir === undefined) delete process.env.CHARACTERARC_WORKSPACE_DIR

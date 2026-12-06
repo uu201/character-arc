@@ -22,7 +22,6 @@ import {
   type StageCommitRequest,
   type StageGetRequest,
   type StageRejectRequest,
-  type StagedChange,
   type SkillExecutionReceiptItem,
   type SkillUseMode,
   type SurfaceDefinition,
@@ -37,7 +36,7 @@ import type { AiTaskName, AppSettings } from '../shared-types'
 import type { Tool } from '../agent/tools/types'
 import { buildRunMeta } from '../runtime/run-meta'
 import type { ConversationManager } from './conversation-manager'
-import { stagedChangesStore, type StagedChangeCommitter } from './staged-changes-store'
+import { stagedChangesStore, type StagedChangeCommitter, type StagedChangeReference } from './staged-changes-store'
 import { AgentLoop, type AgentLoopRunResult, type ToolFactory } from './agent-loop'
 import { configureRuntimeState, getSharedConversation } from './state'
 import { finalizeCommitBatch } from './commit-result'
@@ -76,7 +75,7 @@ export interface AssistantIpcDeps {
   /** Phase 2 注入。缺省时 stage:commit 通道拒绝服务。 */
   commitChange?: StagedChangeCommitter
   /** 至少一项写回成功后同步工作区快照；同步失败不改变写库结果。 */
-  afterCommit?: (changes: StagedChange[]) => Promise<void> | void
+  afterCommit?: (changes: StagedChangeReference[]) => Promise<void> | void
   /** 可选：把 v2 turn 记录到既有 AI 运行日志。 */
   emitAiRunEvent?: (payload: { projectId: string; meta: Record<string, unknown> }) => void
 }
@@ -551,14 +550,14 @@ function registerStageHandlers(): void {
     ASSISTANT_IPC_CHANNELS.STAGE_LIST,
     async (_event, payload: StageListRequest) => {
       await getConversation()
-      return stagedChangesStore.list(
+      return stagedChangesStore.listPreviews(
         {
           status: payload.status as never,
           kind: payload.kind as never,
           turnId: payload.turnId
         },
         payload.sessionId
-      ).map((change) => toStageResponse(change))
+      )
     }
   )
 
@@ -583,7 +582,7 @@ function registerStageHandlers(): void {
     ASSISTANT_IPC_CHANNELS.STAGE_REJECT,
     async (_event, payload: StageRejectRequest) => {
       await getConversation()
-      return stagedChangesStore.reject(payload.changeIds).map((change) => toStageResponse(change))
+      return stagedChangesStore.reject(payload.changeIds, true)
     }
   )
 
@@ -611,7 +610,7 @@ function registerStageHandlers(): void {
       const successfulCount = results.filter((result) => result.ok).length
       const successfulChanges = results.flatMap((result) => {
         if (!result.ok) return []
-        const change = stagedChangesStore.get(result.changeId)
+        const change = stagedChangesStore.getReference(result.changeId)
         return change ? [change] : []
       })
       const changes = successfulChanges.length === successfulCount ? successfulChanges : []

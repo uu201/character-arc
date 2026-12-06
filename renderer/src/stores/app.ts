@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { ChapterMutationEvent, PersistedChapterRecord, SaveChapterOrderRequest } from '@shared/ipc-types'
+import type { ChapterMutationEvent, PersistedChapterRecord, SaveChapterOrderRequest, WorkspaceLoadProgress } from '@shared/ipc-types'
 import { FAST_PERSIST_DELAY_MS, formatAutoSaveIntervalLabel, isLiveAutoSaveInterval, resolveAutoSaveDelayMs } from '@/features/settings/autoSave'
 import { createDefaultWorkflowDocuments } from '@/features/novelWorkflow/documents'
 import { createDefaultNovelWorkflowStages } from '@/features/novelWorkflow/stages'
@@ -239,6 +239,8 @@ export const useAppStore = defineStore('app', () => {
   const stored = loadStoredState()
   /** 是否已完成初始化水合（从 SQLite 加载数据） */
   const hasHydrated = ref(false)
+  const workspaceLoadProgress = ref<WorkspaceLoadProgress>({ percent: 0, message: '正在准备加载工作区…' })
+  let isLoadingWorkspace = false
   /** 当前视图：项目列表 / 新建向导 / 工作台 / 章节写作 / 独立能力页 */
   const currentView = ref<'projects' | 'wizard' | 'continuation-import' | 'workbench' | 'chapter-studio' | 'deconstruction-library' | 'skills' | 'cover-workbench' | 'fanqie-trends'>('projects')
   const pendingWizardDraft = ref<{ title?: string; genre?: string; premise?: string } | null>(null)
@@ -1040,18 +1042,32 @@ export const useAppStore = defineStore('app', () => {
    * Store 初始化入口：从 SQLite 加载工作区 → 标记水合完成。
    * Vue 可先挂载加载界面；章节正文继续在后台按需加载。
    */
-  async function initialize(): Promise<void> {
-    const result = await window.characterArc.loadWorkspace()
-    if (result.success && result.payload) {
+  async function initialize(): Promise<boolean> {
+    if (isLoadingWorkspace) return false
+    isLoadingWorkspace = true
+    workspaceLoadProgress.value = { percent: 0, message: '正在准备加载工作区…' }
+    persistenceError.value = null
+    let stopProgress: (() => void) | undefined
+    try {
+      stopProgress = window.characterArc.onWorkspaceLoadProgress((progress) => {
+        workspaceLoadProgress.value = progress
+      })
+      const result = await window.characterArc.loadWorkspace()
+      if (!result.success || !result.payload) {
+        throw new Error(result.error || '未能读取本地工作区。')
+      }
       applyWorkspaceState(result.payload as Partial<StoredState>)
-      persistenceError.value = null
-    } else {
-      const err = result.error ?? null
-      console.error('[workspace] loadWorkspace failed:', err)
-      persistenceError.value = err
+      workspaceLoadProgress.value = { percent: 100, message: '工作区加载完成' }
+      hasHydrated.value = true
+      return true
+    } catch (error) {
+      console.error('[workspace] loadWorkspace failed:', error)
+      persistenceError.value = error instanceof Error ? error.message : '未能读取本地工作区。'
+      return false
+    } finally {
+      stopProgress?.()
+      isLoadingWorkspace = false
     }
-
-    hasHydrated.value = true
   }
 
   // ── 项目导入 ──
@@ -3991,6 +4007,7 @@ export const useAppStore = defineStore('app', () => {
     currentView,
     globalAssistantSessions,
     hasHydrated,
+    workspaceLoadProgress,
     initialize,
     isLiveAutoSave,
     isPersisting,

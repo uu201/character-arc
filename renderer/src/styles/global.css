@@ -230,18 +230,67 @@ input {
 }
 
 .app-loading {
-  display: flex;
+  display: grid;
   flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
+  place-items: center;
+  padding: 24px;
   color: var(--arc-text-secondary);
   font-size: 14px;
 }
 
+.app-loading__body {
+  width: min(100%, 380px);
+}
+
+.app-loading h1 {
+  margin: 0 0 24px;
+  color: var(--arc-text-primary);
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.app-loading__status {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.app-loading__status span {
+  color: var(--arc-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .app-loading p {
   margin: 0;
+}
+
+.app-loading progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  appearance: none;
+}
+
+.app-loading progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--arc-border);
+}
+
+.app-loading progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--arc-primary);
+}
+
+.app-loading progress.is-error::-webkit-progress-value {
+  background: var(--arc-danger);
+}
+
+.app-loading .app-loading__error {
+  margin: 16px 0;
+  color: var(--arc-danger);
+  overflow-wrap: anywhere;
 }
 
 .app-error-banner {

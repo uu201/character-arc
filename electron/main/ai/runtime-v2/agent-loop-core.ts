@@ -303,7 +303,7 @@ export class AgentLoopCore {
     // 补生成沿用本轮工具和权限，并携带实际工具结果，避免丢失刚读到的目标信息。
     const observations: string[] = []
     const taskTurnIds = [...new Set([...(options.resumeTask?.turnIds ?? []), turnId])]
-    const taskChanges = () => this.staged.list({}, sessionId).filter((change) => taskTurnIds.includes(change.turnId))
+    const taskChanges = () => this.staged.list({ turnIds: taskTurnIds }, sessionId)
     const task = new TaskCheckpoint(
       options.resumeTask?.goal ?? options.turnInput.userMessage,
       taskChanges,

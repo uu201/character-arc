@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { StagedChangesStore } from './staged-changes-store.ts'
+import { toStageResponse } from './stage-response.ts'
 
 function createDatabase() {
   const db = new DatabaseSync(':memory:')
@@ -76,6 +77,36 @@ test('数据库连接替换后会丢弃旧 statement 并从新连接重载', () 
   assert.deepEqual(store.list(), [])
   assert.equal(store.add(makeChange('session-b', '新连接变更')).entityTitle, '新连接变更')
   secondDb.close()
+})
+
+test('重启后按会话读取暂存预览，完整载荷按单条查询并用于写回', async () => {
+  const db = createDatabase()
+  try {
+    const writer = new StagedChangesStore()
+    writer.configure(db)
+    const saved = writer.add(makeChapterChange('session-a', '旧稿修改', '旧'.repeat(8000), '新'.repeat(8000)))
+    const other = writer.add(makeChapterChange('session-b', '另一个会话', '原文', '改稿'))
+
+    const reopened = new StagedChangesStore()
+    reopened.configure(db)
+    const preview = reopened.listPreviews({ status: ['pending'], kind: ['chapter'] }, 'session-a')
+    assert.deepEqual(preview, [toStageResponse(reopened.get(saved.id))])
+    assert.equal(preview[0].after, `${saved.after.slice(0, 1200)}…`)
+    assert.equal('chapterHtml' in preview[0], false)
+    assert.deepEqual(reopened.get(saved.id)?.chapterHtml, saved.chapterHtml)
+    assert.deepEqual(reopened.listPreviews({ turnId: other.turnId }, 'session-a'), [])
+
+    reopened.accept([saved.id])
+    const results = await reopened.commit(async (change) => {
+      assert.deepEqual(change.chapterHtml, saved.chapterHtml)
+      return { changeId: change.id, ok: true }
+    }, { sessionId: 'session-a' })
+    assert.deepEqual(results, [{ changeId: saved.id, ok: true }])
+    assert.equal(reopened.get(saved.id)?.status, 'committed')
+    assert.equal(reopened.get(other.id)?.status, 'pending')
+  } finally {
+    db.close()
+  }
 })
 
 test('暂存状态迁移只在真实变化时返回并发出事件', async () => {
@@ -303,6 +334,62 @@ test('忽略前序章节修改时同步忽略依赖它的后续修改', () => {
   assert.deepEqual(store.reject([first.id]).map((item) => item.id), [second.id, first.id])
   assert.equal(store.get(first.id)?.status, 'rejected')
   assert.equal(store.get(second.id)?.status, 'rejected')
+})
+
+test('批量拒绝和写回只扫描一次章节依赖，完整提案按顺序读取', async () => {
+  const db = createDatabase()
+  let dependencyReads = 0
+  let detailReads = 0
+  const statements = {
+    prepare(sql) {
+      const statement = db.prepare(sql)
+      if (sql.startsWith('SELECT chapter_html_json')) {
+        return { get(...args) { dependencyReads++; return statement.get(...args) } }
+      }
+      if (sql.startsWith('SELECT * FROM assistant_staged_changes WHERE id')) {
+        return { get(...args) { detailReads++; return statement.get(...args) } }
+      }
+      return statement
+    }
+  }
+  try {
+    const store = new StagedChangesStore()
+    store.configure(statements)
+    const count = 50
+    const body = (index) => `<p>${'章节正文'.repeat(2000)}${index}</p>`
+    const changes = Array.from({ length: count }, (_, index) =>
+      store.add(makeChapterChange('session-a', String(index), body(index), body(index + 1))))
+    const other = store.add(makeChapterChange('session-b', '其他会话', body(0), body(1)))
+    const ids = changes.map((change) => change.id)
+
+    const rejected = store.reject([ids[0]], true)
+    assert.deepEqual(rejected.map((change) => change.id), [...ids].reverse())
+    assert.ok(rejected.every((change) => change.detailLoaded === false && !change.chapterHtml))
+    assert.equal(dependencyReads, count)
+    assert.equal(detailReads, count)
+    assert.equal(store.get(other.id).status, 'pending')
+
+    store.accept(ids)
+    dependencyReads = 0
+    detailReads = 0
+    const written = []
+    const results = await store.commit(async (change) => {
+      assert.equal(detailReads, written.length * 2 + 1)
+      assert.equal(change.chapterHtml.old, body(written.length))
+      written.push(change.id)
+      return { changeId: change.id, ok: true }
+    }, { changeIds: [ids.at(-1)] })
+    assert.deepEqual(written, ids)
+    assert.ok(results.every((result) => result.ok))
+    assert.equal(dependencyReads, count)
+    assert.equal(detailReads, count * 2)
+    assert.deepEqual(store.getReference(ids[0]), {
+      sessionId: 'session-a', entityId: 'chapter-1', kind: 'chapter', action: 'update'
+    })
+    assert.equal(detailReads, count * 2)
+  } finally {
+    db.close()
+  }
 })
 
 test('重试后续章节提案时按依赖顺序写回已确认的前序提案', async () => {

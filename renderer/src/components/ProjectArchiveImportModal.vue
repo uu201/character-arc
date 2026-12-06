@@ -130,7 +130,10 @@ async function confirmArchiveImport(): Promise<void> {
 
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
     if (result.selectedProjectId && !appStore.projects.some((project) => project.id === result.selectedProjectId)) {
-      await appStore.initialize()
+      if (!await appStore.initialize()) {
+        message.error(appStore.persistenceError ?? '工作区重新加载失败')
+        return
+      }
     }
     if (result.selectedProjectId) {
       appStore.openProject(result.selectedProjectId)

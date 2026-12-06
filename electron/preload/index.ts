@@ -7,7 +7,8 @@ import {
   type SaveAppSettingsRequest,
   type SaveChapterOrderRequest,
   type SaveChaptersRequest,
-  type SaveWorkspaceEntitiesRequest
+  type SaveWorkspaceEntitiesRequest,
+  type WorkspaceLoadProgress
 } from '@shared/ipc-types'
 
 function toIpcPayload<T>(value: T): T {
@@ -24,7 +25,12 @@ contextBridge.exposeInMainWorld('characterArc', {
 
   // ── 工作区持久化 ──
   /** 从 SQLite 加载当前项目的完整工作区快照 */
-  loadWorkspace: () => ipcRenderer.invoke('characterarc:load-workspace'),
+  loadWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.LOAD_WORKSPACE),
+  onWorkspaceLoadProgress: (callback: (progress: WorkspaceLoadProgress) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: WorkspaceLoadProgress) => callback(progress)
+    ipcRenderer.on(IPC_CHANNELS.WORKSPACE_LOAD_PROGRESS, listener)
+    return () => { ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_LOAD_PROGRESS, listener) }
+  },
   /** 将完整工作区快照写入 SQLite（全量覆盖写） */
   saveWorkspace: (payload: unknown) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_WORKSPACE, toIpcPayload(payload)),
   /** 窗口关闭前同步写入工作区，避免异步 IPC 被进程退出截断 */

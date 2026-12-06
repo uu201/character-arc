@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { mkdir, readFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeAssistantExecutionSettings } from '../shared/assistant-execution-settings'
+import type { WorkspaceLoadProgress } from '../shared/ipc-types'
 
 import {
   type KnowledgeDocumentSourceType,
@@ -854,9 +855,11 @@ async function migrateLegacyWorkspaceFile(db: DatabaseSync): Promise<void> {
 
 export function readWorkspaceSnapshot(
   db: DatabaseSync,
-  options: { includeChapterContent?: boolean } = {}
+  options: { includeChapterContent?: boolean; onProgress?: (progress: WorkspaceLoadProgress) => void } = {}
 ): WorkspacePayload | null {
+  const report = (percent: number, message: string) => options.onProgress?.({ percent, message })
   const includeChapterContent = options.includeChapterContent !== false
+  report(12, '正在读取作品列表…')
   const projectRows = db.prepare(`
     SELECT id, title, premise, genre, novel_length AS novelLength, word_count AS wordCount, last_edited AS lastEdited, cover,
       target_platform AS targetPlatform,
@@ -894,6 +897,7 @@ export function readWorkspaceSnapshot(
   )
 
   if (projects.length === 0) {
+    report(25, '正在读取应用设置和封面历史…')
     const settings = db.prepare(`
       SELECT theme, selected_project_id AS selectedProjectId, provider, api_key AS apiKey, base_url AS baseUrl, proxy_url AS proxyUrl, temperature, top_p AS topP, presence_penalty AS presencePenalty, frequency_penalty AS frequencyPenalty, auto_save_interval AS autoSaveInterval, editor_font AS editorFont
       , model, ai_profiles_json AS aiProfilesJson, active_ai_profile_id AS activeAiProfileId, image_provider AS imageProvider, image_model AS imageModel, image_api_key AS imageApiKey, image_base_url AS imageBaseUrl, ui_scale AS uiScale, workspace_menu_order_json AS workspaceMenuOrderJson, dark_mode AS darkMode, dark_mode_style AS darkModeStyle
@@ -949,6 +953,7 @@ export function readWorkspaceSnapshot(
       extraNotes: string
     }>
 
+    report(55, '正在读取知识库和参考资料…')
     const knowledgeDocuments = db.prepare(`
       SELECT id, project_id AS projectId, title, source_type AS sourceType, source_label AS sourceLabel, content, summary,
         keywords_json AS keywordsJson, metadata_json AS metadataJson, created_at AS createdAt, updated_at AS updatedAt
@@ -984,6 +989,7 @@ export function readWorkspaceSnapshot(
       }
     }) as WorkspacePayload['referenceWorks']
 
+    report(72, '正在读取 AI 调用记录…')
     const aiRuns = db.prepare(`
       SELECT project_id AS projectId, id, chapter_id AS chapterId, task, provider, model, status,
         started_at AS startedAt, finished_at AS finishedAt, duration_ms AS durationMs,
@@ -1011,6 +1017,7 @@ export function readWorkspaceSnapshot(
       responsePreview: row.responsePreview as string
     })) as WorkspacePayload['aiRuns']
 
+    report(86, '正在整理工作区…')
     return {
       theme: settings?.theme ?? 'ocean',
       selectedProjectId: '',
@@ -1062,6 +1069,7 @@ export function readWorkspaceSnapshot(
     }
   }
 
+  report(25, '正在读取世界观、角色和大纲…')
   const worldviewEntries = db.prepare(`
     SELECT project_id AS projectId, id, type, title, content, sort_order AS sortOrder, created_at AS createdAt, updated_at AS updatedAt
     FROM worldview_entries
@@ -1152,6 +1160,7 @@ export function readWorkspaceSnapshot(
     sortOrder: row.sortOrder as number
   })) as Array<WorkspacePayload['workspaces'][string]['outlineItems'][number] & { projectId: string }>
 
+  report(40, '正在读取章节目录和版本索引…')
   const chapters = includeChapterContent
     ? db.prepare(`
         SELECT project_id AS projectId, volume_id AS volumeId, outline_item_id AS outlineItemId,
@@ -1208,6 +1217,7 @@ export function readWorkspaceSnapshot(
         createdAt: String(row.createdAt)
       })) as Array<WorkspacePayload['workspaces'][string]['chapterVersions'][number] & { projectId: string }>
 
+  report(50, '正在读取历史对话…')
   const messages = db.prepare(`
     SELECT project_id AS projectId, id, role, content
     FROM ai_messages
@@ -1243,6 +1253,7 @@ export function readWorkspaceSnapshot(
     active: boolean
   }>
 
+  report(60, '正在读取知识库和参考资料…')
   const knowledgeDocuments = db.prepare(`
     SELECT id, project_id AS projectId, title, source_type AS sourceType, source_label AS sourceLabel, content, summary,
       keywords_json AS keywordsJson, metadata_json AS metadataJson, created_at AS createdAt, updated_at AS updatedAt
@@ -1278,6 +1289,7 @@ export function readWorkspaceSnapshot(
     }
   }) as WorkspacePayload['referenceWorks']
 
+  report(72, '正在读取 AI 调用记录和创作资料…')
   // 旧版本按项目存储日志；迁移到无项目外键的全局历史表，保留 project_id 作为可选上下文。
   db.exec(`
     INSERT OR IGNORE INTO global_ai_runs (
@@ -1404,10 +1416,7 @@ export function readWorkspaceSnapshot(
       }
     | undefined
 
-  if (!settings) {
-    return null
-  }
-
+  report(86, '正在整理工作区…')
   // Single-pass grouping: O(n) instead of O(n*m) filter-per-project
   function groupBy<T extends { projectId: string }>(items: T[]): Map<string, T[]> {
     const map = new Map<string, T[]>()
@@ -1493,38 +1502,38 @@ export function readWorkspaceSnapshot(
   ) as WorkspacePayload['workspaces']
 
   return {
-    theme: settings.theme,
-    selectedProjectId: settings.selectedProjectId,
+    theme: settings?.theme ?? 'ocean',
+    selectedProjectId: settings?.selectedProjectId ?? projects[0].id,
     knowledgeDocuments,
     referenceWorks,
     aiRuns,
     projects,
     workspaces,
-    appSettings: {
-      ...normalizeAppSettings({
-        ...normalizeAssistantExecutionSettings(parseJson(settings.assistantExecutionJson, {})),
-        provider: settings.provider,
-        model: settings.model,
-        apiKey: settings.apiKey,
-        baseUrl: settings.baseUrl,
-        proxyUrl: settings.proxyUrl,
-        temperature: settings.temperature === null ? undefined : settings.temperature,
-        topP: settings.topP === null ? undefined : settings.topP,
-        presencePenalty: settings.presencePenalty === null ? undefined : settings.presencePenalty,
-        frequencyPenalty: settings.frequencyPenalty === null ? undefined : settings.frequencyPenalty,
-        aiProfiles: parseJson(settings.aiProfilesJson, []),
-        activeAiProfileId: settings.activeAiProfileId,
-        imageProvider: settings.imageProvider,
-        imageModel: settings.imageModel,
-        imageApiKey: settings.imageApiKey,
-        imageBaseUrl: settings.imageBaseUrl,
-        autoSaveInterval: settings.autoSaveInterval,
-        editorFont: settings.editorFont,
-        uiScale: settings.uiScale,
-        workspaceMenuOrder: parseJson(settings.workspaceMenuOrderJson, [] as string[]),
-        darkMode: Boolean(settings.darkMode)
-      })
-    },
+    appSettings: settings
+      ? normalizeAppSettings({
+          ...normalizeAssistantExecutionSettings(parseJson(settings.assistantExecutionJson, {})),
+          provider: settings.provider,
+          model: settings.model,
+          apiKey: settings.apiKey,
+          baseUrl: settings.baseUrl,
+          proxyUrl: settings.proxyUrl,
+          temperature: settings.temperature === null ? undefined : settings.temperature,
+          topP: settings.topP === null ? undefined : settings.topP,
+          presencePenalty: settings.presencePenalty === null ? undefined : settings.presencePenalty,
+          frequencyPenalty: settings.frequencyPenalty === null ? undefined : settings.frequencyPenalty,
+          aiProfiles: parseJson(settings.aiProfilesJson, []),
+          activeAiProfileId: settings.activeAiProfileId,
+          imageProvider: settings.imageProvider,
+          imageModel: settings.imageModel,
+          imageApiKey: settings.imageApiKey,
+          imageBaseUrl: settings.imageBaseUrl,
+          autoSaveInterval: settings.autoSaveInterval,
+          editorFont: settings.editorFont,
+          uiScale: settings.uiScale,
+          workspaceMenuOrder: parseJson(settings.workspaceMenuOrderJson, [] as string[]),
+          darkMode: Boolean(settings.darkMode)
+        })
+      : normalizeAppSettings({}),
     coverWorkbenchHistory: coverWorkbenchHistoryRows.map((row) => ({
       id: row.id,
       createdAt: row.createdAt,

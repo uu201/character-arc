@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EyeOff, Moon, Sun } from 'lucide-vue-next'
-import { createDiscreteApi, NConfigProvider, NDialogProvider, NGlobalStyle, NMessageProvider, NSpin, darkTheme } from 'naive-ui'
+import { createDiscreteApi, NButton, NConfigProvider, NDialogProvider, NGlobalStyle, NMessageProvider, darkTheme } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
 import { createNaiveThemeOverrides, getDarkModePreset } from '@/theme/presets'
 import { DATABASE_ROLLBACK_RELOAD_FLAG } from '@/features/settings/databaseRollback'
@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
               <span class="app-titlebar__tag">开源免费</span>
               <span class="app-titlebar__qq">QQ交流群 1077457764</span>
             </span>
-            <div class="app-titlebar__tools">
+            <div v-if="appStore.hasHydrated" class="app-titlebar__tools">
               <TitlebarModelSwitcher />
               <TitlebarAiTaskCenter />
               <button
@@ -240,14 +240,30 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="app-content">
-            <div v-if="appStore.persistenceError" class="app-error-banner">
+            <div v-if="appStore.hasHydrated && appStore.persistenceError" class="app-error-banner">
               <strong>本地数据读写异常</strong>
               <span>{{ appStore.persistenceError }}</span>
             </div>
-            <div v-if="!appStore.hasHydrated" class="app-loading">
-              <n-spin size="large" />
-              <p>正在载入本地工作区...</p>
-            </div>
+            <main v-if="!appStore.hasHydrated" class="app-loading">
+              <div class="app-loading__body">
+                <h1>{{ appStore.persistenceError ? '工作区加载失败' : '正在载入本地工作区' }}</h1>
+                <div class="app-loading__status">
+                  <p id="workspace-load-step" role="status">{{ appStore.workspaceLoadProgress.message }}</p>
+                  <span aria-hidden="true">{{ appStore.workspaceLoadProgress.percent }}%</span>
+                </div>
+                <progress
+                  :class="{ 'is-error': appStore.persistenceError }"
+                  :value="appStore.workspaceLoadProgress.percent"
+                  max="100"
+                  aria-label="工作区加载进度"
+                  aria-describedby="workspace-load-step"
+                />
+                <template v-if="appStore.persistenceError">
+                  <p class="app-loading__error" role="alert">{{ appStore.persistenceError }}</p>
+                  <n-button type="primary" @click="appStore.initialize()">重试加载</n-button>
+                </template>
+              </div>
+            </main>
             <Transition v-else name="view-fade" mode="out-in">
               <ProjectCenter v-if="appStore.currentView === 'projects'" key="projects" />
               <ProjectWizardPage v-else-if="appStore.currentView === 'wizard'" key="wizard" />

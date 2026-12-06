@@ -10,8 +10,8 @@
  * 不与业务库耦合：commit 时由调用方传入 committer 回调按 kind 分发写库。
  */
 
-import { randomUUID } from 'node:crypto'
-import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import type {
   StagedChange,
   StagedChangeAction,
@@ -20,6 +20,7 @@ import type {
   StagedChangeKind,
   StagedChangeStatus
 } from '@shared/assistant-runtime'
+import { STAGE_PREVIEW_LENGTH, toStageResponse } from './stage-response'
 
 /** add 时的入参，不含状态/时间戳；id 缺省时自动生成。 */
 export interface StageChangeInput {
@@ -60,6 +61,7 @@ export interface StagedChangesFilter {
   status?: readonly StagedChangeStatus[]
   kind?: readonly StagedChangeKind[]
   turnId?: string
+  turnIds?: readonly string[]
 }
 
 interface StagedChangeRow {
@@ -83,11 +85,31 @@ interface StagedChangeRow {
 }
 
 interface StagedChangeStatements {
-  listAll: StatementSync
+  listIndex: StatementSync
+  get: StatementSync
+  getChapterHtml: StatementSync
+  getReference: StatementSync
+  updateState: StatementSync
   upsert: StatementSync
   delete: StatementSync
   deleteBySession: StatementSync
 }
+
+type StagedChangeIndex = Pick<StagedChange, 'id' | 'sessionId' | 'turnId' | 'toolUseId' | 'entityId' | 'status'>
+export type StagedChangeReference = Pick<StagedChange, 'sessionId' | 'entityId' | 'kind' | 'action'>
+
+type ChapterDependencies = {
+  revision: number
+  previous: Map<string, string>
+  next: Map<string, string[]>
+}
+
+const PREVIEW_COLUMNS = `
+  id, session_id, turn_id, tool_use_id, kind, action, entity_id, entity_title, reason,
+  substr(before_text, 1, ${STAGE_PREVIEW_LENGTH + 1}) AS before_text,
+  substr(after_text, 1, ${STAGE_PREVIEW_LENGTH + 1}) AS after_text,
+  '' AS chapter_html_json, '' AS entity_payload_json, candidates_json, status, created_at, updated_at
+`
 
 function parseJson<T>(text: string | undefined, fallback: T): T {
   if (!text) return fallback
@@ -125,11 +147,12 @@ function rowToChange(row: StagedChangeRow): StagedChange {
  * API 保持同步；配置 db 后每次状态变更会同步写入 SQLite。
  */
 export class StagedChangesStore {
-  private readonly items = new Map<string, StagedChange>()
+  private readonly items = new Map<string, StagedChangeIndex | StagedChange>()
   private readonly bySession = new Map<string, Set<string>>()
   private readonly byToolUse = new Map<string, string>() // toolUseId → changeId
   private readonly listeners = new Set<StagedChangesListener>()
   private readonly commitsInFlight = new Map<string, Promise<StagedChangeCommitResult>>()
+  private dependencyRevision = 0
   private db: DatabaseSync | null = null
   private stmts: StagedChangeStatements | null = null
 
@@ -138,10 +161,16 @@ export class StagedChangesStore {
     if (this.db === db && this.stmts) return
     this.db = db
     this.stmts = {
-      listAll: db.prepare(`
-        SELECT * FROM assistant_staged_changes
+      listIndex: db.prepare(`
+        SELECT id, session_id, turn_id, tool_use_id, entity_id, status FROM assistant_staged_changes
         ORDER BY created_at ASC, rowid ASC
       `),
+      get: db.prepare('SELECT * FROM assistant_staged_changes WHERE id = ?'),
+      getChapterHtml: db.prepare('SELECT chapter_html_json FROM assistant_staged_changes WHERE id = ?'),
+      getReference: db.prepare(`
+        SELECT session_id AS sessionId, entity_id AS entityId, kind, action FROM assistant_staged_changes WHERE id = ?
+      `),
+      updateState: db.prepare('UPDATE assistant_staged_changes SET status = ?, entity_id = ?, updated_at = ? WHERE id = ?'),
       upsert: db.prepare(`
         INSERT INTO assistant_staged_changes (
           id, session_id, turn_id, tool_use_id, kind, action, entity_id,
@@ -175,6 +204,7 @@ export class StagedChangesStore {
 
   /** 数据库连接即将关闭时丢弃旧 statement；下次 configure 会从新连接重建。 */
   resetDatabase(): void {
+    this.dependencyRevision++
     this.db = null
     this.stmts = null
     this.items.clear()
@@ -185,12 +215,19 @@ export class StagedChangesStore {
   /** 外部直接写入暂存表后，可调用 reload 同步内存索引。 */
   reloadFromDatabase(): void {
     if (!this.stmts) return
+    this.dependencyRevision++
     this.items.clear()
     this.bySession.clear()
     this.byToolUse.clear()
-    const rows = this.stmts.listAll.all() as unknown as StagedChangeRow[]
-    for (const row of rows) {
-      const change = rowToChange(row)
+    for (const row of this.stmts.listIndex.iterate()) {
+      const change: StagedChangeIndex = {
+        id: String(row.id),
+        sessionId: String(row.session_id),
+        turnId: String(row.turn_id),
+        toolUseId: String(row.tool_use_id) || undefined,
+        entityId: String(row.entity_id) || undefined,
+        status: row.status as StagedChangeStatus
+      }
       this.items.set(change.id, change)
       this.indexAdd(change)
     }
@@ -258,13 +295,15 @@ export class StagedChangesStore {
       updatedAt: now
     }
     this.persist(change)
-    this.items.set(change.id, change)
+    const { id, sessionId, turnId, toolUseId, entityId, status } = change
+    this.items.set(id, this.stmts ? { id, sessionId, turnId, toolUseId, entityId, status } : change)
     this.indexAdd(change)
     this.emit({ type: 'added', change })
     return change
   }
 
-  private indexAdd(change: StagedChange): void {
+  private indexAdd(change: StagedChangeIndex): void {
+    this.dependencyRevision++
     let set = this.bySession.get(change.sessionId)
     if (!set) {
       set = new Set()
@@ -274,7 +313,8 @@ export class StagedChangesStore {
     if (change.toolUseId) this.byToolUse.set(change.toolUseId, change.id)
   }
 
-  private indexRemove(change: StagedChange): void {
+  private indexRemove(change: StagedChangeIndex): void {
+    this.dependencyRevision++
     this.bySession.get(change.sessionId)?.delete(change.id)
     if (change.toolUseId && this.byToolUse.get(change.toolUseId) === change.id) {
       this.byToolUse.delete(change.toolUseId)
@@ -283,12 +323,19 @@ export class StagedChangesStore {
 
   /** 内部状态迁移 + 发事件 + 更新 updatedAt。mut 返回 false 时视为无变化。 */
   private transition(id: string, mut: (c: StagedChange) => boolean): StagedChange | null {
-    const change = this.items.get(id)
+    const change = this.get(id)
     if (!change) return null
+    const previousEntityId = change.entityId
     const changed = mut(change)
     if (!changed) return null
     change.updatedAt = new Date().toISOString()
-    this.persist(change)
+    this.stmts?.updateState.run(change.status, change.entityId ?? '', change.updatedAt, id)
+    if (previousEntityId !== change.entityId) this.dependencyRevision++
+    const indexed = this.items.get(id)
+    if (indexed) {
+      indexed.status = change.status
+      indexed.entityId = change.entityId
+    }
     this.emit({ type: 'updated', change })
     return change
   }
@@ -312,37 +359,36 @@ export class StagedChangesStore {
     })
   }
 
-  /** 同一章节的后续正文以某条变更结果为 old 时，视为依赖该变更。 */
-  private chapterDependency(change: StagedChange): StagedChange | null {
-    if (!change.entityId || !change.chapterHtml) return null
-    let dependency: StagedChange | null = null
-    for (const candidate of this.items.values()) {
-      if (candidate.id === change.id) break
-      if (
-        candidate.sessionId === change.sessionId &&
-        candidate.entityId === change.entityId &&
-        candidate.chapterHtml?.new === change.chapterHtml.old
-      ) {
-        dependency = candidate
-      }
-    }
-    return dependency
-  }
+  /** 每次操作按会话和章节复用依赖关系。正文逐条读取，仅在本次扫描中保留摘要。 */
+  private chapterDependencies(
+    change: Pick<StagedChange, 'sessionId' | 'entityId'>,
+    cache: Map<string, ChapterDependencies>
+  ): ChapterDependencies {
+    const key = JSON.stringify([change.sessionId, change.entityId])
+    const cached = cache.get(key)
+    if (cached?.revision === this.dependencyRevision) return cached
+    const dependencies: ChapterDependencies = { revision: this.dependencyRevision, previous: new Map(), next: new Map() }
+    cache.set(key, dependencies)
+    if (!change.entityId) return dependencies
 
-  private chapterDependents(change: StagedChange): StagedChange[] {
-    if (!change.entityId || !change.chapterHtml) return []
-    const dependents: StagedChange[] = []
-    for (const candidate of this.items.values()) {
-      if (
-        candidate.id !== change.id &&
-        candidate.sessionId === change.sessionId &&
-        candidate.entityId === change.entityId &&
-        this.chapterDependency(candidate)?.id === change.id
-      ) {
-        dependents.push(candidate)
+    const latestByResult = new Map<string, string>()
+    const fingerprint = (html: string) => createHash('sha256').update(html, 'utf16le').digest('hex')
+    for (const id of this.bySession.get(change.sessionId) ?? []) {
+      if (this.items.get(id)?.entityId !== change.entityId) continue
+      const html = this.stmts
+        ? parseJson<StagedChange['chapterHtml']>(String(this.stmts.getChapterHtml.get(id)?.chapter_html_json ?? ''), undefined)
+        : this.get(id)?.chapterHtml
+      if (typeof html?.old !== 'string' || typeof html.new !== 'string') continue
+      const previous = latestByResult.get(fingerprint(html.old))
+      if (previous) {
+        dependencies.previous.set(id, previous)
+        const dependents = dependencies.next.get(previous) ?? []
+        dependents.push(id)
+        dependencies.next.set(previous, dependents)
       }
+      latestByResult.set(fingerprint(html.new), id)
     }
-    return dependents
+    return dependencies
   }
 
   /** 仅确认、恢复或取消确认指定的暂存项。 */
@@ -365,23 +411,34 @@ export class StagedChangesStore {
   }
 
   /** 批量拒绝。忽略前序章节修改时同步忽略依赖它的后续修改。 */
-  reject(ids: readonly string[]): StagedChange[] {
+  reject(ids: readonly string[], preview = false): StagedChange[] {
     const changed: StagedChange[] = []
     const visited = new Set<string>()
-    const rejectOne = (id: string): void => {
-      if (visited.has(id)) return
-      visited.add(id)
-      const current = this.items.get(id)
-      if (!current) return
-      for (const dependent of this.chapterDependents(current)) rejectOne(dependent.id)
-      const c = this.transition(id, (c) => {
-        if (c.status !== 'pending' && c.status !== 'accepted') return false
-        c.status = 'rejected'
-        return true
-      })
-      if (c) changed.push(c)
+    const cache = new Map<string, ChapterDependencies>()
+    for (const rootId of ids) {
+      const root = this.items.get(rootId) ?? this.get(rootId)
+      if (!root) continue
+      const { next } = this.chapterDependencies(root, cache)
+      const stack = [{ id: rootId, expanded: false }]
+      while (stack.length > 0) {
+        const { id, expanded } = stack.pop()!
+        if (expanded) {
+          const change = this.transition(id, (c) => {
+            if (c.status !== 'pending' && c.status !== 'accepted') return false
+            c.status = 'rejected'
+            return true
+          })
+          if (change) changed.push(preview ? toStageResponse(change) : change)
+        } else if (!visited.has(id)) {
+          visited.add(id)
+          stack.push({ id, expanded: true })
+          const dependents = next.get(id) ?? []
+          for (let index = dependents.length - 1; index >= 0; index--) {
+            stack.push({ id: dependents[index], expanded: false })
+          }
+        }
+      }
     }
-    for (const id of ids) rejectOne(id)
     return changed
   }
 
@@ -394,14 +451,16 @@ export class StagedChangesStore {
     committer: StagedChangeCommitter,
     opts: { sessionId?: string; changeIds?: readonly string[] } = {}
   ): Promise<StagedChangeCommitResult[]> {
-    const targets = this.collectAcceptedTargets(opts)
+    const cache = new Map<string, ChapterDependencies>()
+    const targets = this.collectAcceptedTargets(opts, cache)
     const results: StagedChangeCommitResult[] = []
 
-    for (const change of targets) {
-      let task = this.commitsInFlight.get(change.id)
+    for (const id of targets) {
+      let task = this.commitsInFlight.get(id)
       if (!task) {
-        if (change.status !== 'accepted') continue
-        task = this.commitOne(change, committer)
+        const change = this.get(id)
+        if (change?.status !== 'accepted') continue
+        task = this.commitOne(change, committer, cache)
         this.commitsInFlight.set(change.id, task)
       }
       const result = await task
@@ -412,7 +471,8 @@ export class StagedChangesStore {
 
   private async commitOne(
     change: StagedChange,
-    committer: StagedChangeCommitter
+    committer: StagedChangeCommitter,
+    cache: Map<string, ChapterDependencies>
   ): Promise<StagedChangeCommitResult> {
     try {
       let result: StagedChangeCommitResult
@@ -435,7 +495,8 @@ export class StagedChangesStore {
         change.chapterHtml &&
         (result.errorCode === 'STALE_DATA' || result.error?.includes('暂存后已发生变化'))
       ) {
-        const dependency = this.chapterDependency(change)
+        const dependencyId = this.chapterDependencies(change, cache).previous.get(change.id)
+        const dependency = dependencyId ? this.items.get(dependencyId) : undefined
         if (dependency && dependency.status !== 'committed') {
           return {
             ...result,
@@ -454,53 +515,116 @@ export class StagedChangesStore {
     }
   }
 
-  private collectAcceptedTargets(opts: {
-    sessionId?: string
-    changeIds?: readonly string[]
-  }): StagedChange[] {
+  private collectAcceptedTargets(
+    opts: { sessionId?: string; changeIds?: readonly string[] },
+    cache: Map<string, ChapterDependencies>
+  ): string[] {
     if (opts.changeIds && opts.changeIds.length > 0) {
-      const out: StagedChange[] = []
-      const included = new Set<string>()
-      const collect = (change: StagedChange): void => {
-        const dependency = this.chapterDependency(change)
-        if (dependency && dependency.status === 'accepted') collect(dependency)
-        if (!included.has(change.id) && change.status === 'accepted') {
-          included.add(change.id)
-          out.push(change)
-        }
-      }
+      const ordered = new Set<string>()
       for (const id of opts.changeIds) {
-        const c = this.items.get(id)
-        if (c) collect(c)
+        if (ordered.has(id)) continue
+        const change = this.items.get(id) ?? this.get(id)
+        if (!change) continue
+        const { previous } = this.chapterDependencies(change, cache)
+        const pending = change.status === 'accepted' ? [id] : []
+        let dependencyId = previous.get(id)
+        while (dependencyId && !ordered.has(dependencyId) && this.items.get(dependencyId)?.status === 'accepted') {
+          pending.push(dependencyId)
+          dependencyId = previous.get(dependencyId)
+        }
+        for (const target of pending.reverse()) ordered.add(target)
       }
-      return out
+      return [...ordered]
     }
-    return this.list({ status: ['accepted'] }, opts.sessionId)
+    if (!this.db) return this.list({ status: ['accepted'] }, opts.sessionId).map((change) => change.id)
+    const sessionFilter = opts.sessionId ? 'AND session_id = ?' : ''
+    const rows = this.db.prepare(`
+      SELECT id FROM assistant_staged_changes WHERE status = 'accepted' ${sessionFilter}
+      ORDER BY created_at ASC, rowid ASC
+    `).iterate(...(opts.sessionId ? [opts.sessionId] : []))
+    return Array.from(rows, (row) => String(row.id))
   }
 
   /** 单条读取。 */
   get(id: string): StagedChange | null {
-    return this.items.get(id) ?? null
+    if (this.stmts) {
+      const row = this.stmts.get.get(id) as unknown as StagedChangeRow | undefined
+      return row ? rowToChange(row) : null
+    }
+    const change = this.items.get(id)
+    return change && 'before' in change ? change : null
+  }
+
+  /** 写回后的定向同步只需要实体引用。 */
+  getReference(id: string): StagedChangeReference | null {
+    const change = this.stmts
+      ? this.stmts.getReference.get(id) as StagedChangeReference | undefined
+      : this.get(id)
+    if (!change) return null
+    const { sessionId, entityId, kind, action } = change
+    return { sessionId, entityId: entityId || undefined, kind, action }
   }
 
   /** 通过 toolUseId 反查（工具日志 ↔ 变更卡片跳转）。 */
   findByToolUseId(toolUseId: string): StagedChange | null {
     const id = this.byToolUse.get(toolUseId)
-    return id ? this.items.get(id) ?? null : null
+    return id ? this.get(id) : null
+  }
+
+  /** 首屏只读取列表预览，完整正文与实体数据由单条详情读取。 */
+  listPreviews(filter: StagedChangesFilter, sessionId?: string): StagedChange[] {
+    return this.listRows(filter, sessionId, true).map((change) => toStageResponse(change))
   }
 
   /** 列表查询。缺省 sessionId 时查全库；带 sessionId 时只查该会话。 */
   list(filter: StagedChangesFilter = {}, sessionId?: string): StagedChange[] {
+    return this.listRows(filter, sessionId, false)
+  }
+
+  private listRows(filter: StagedChangesFilter, sessionId: string | undefined, preview: boolean): StagedChange[] {
+    if (this.db) {
+      if (filter.status?.length === 0 || filter.kind?.length === 0 || filter.turnIds?.length === 0) return []
+      const conditions: string[] = []
+      const params: SQLInputValue[] = []
+      if (sessionId) {
+        conditions.push('session_id = ?')
+        params.push(sessionId)
+      }
+      if (filter.turnId) {
+        conditions.push('turn_id = ?')
+        params.push(filter.turnId)
+      }
+      if (filter.turnIds) {
+        conditions.push(`turn_id IN (${filter.turnIds.map(() => '?').join(', ')})`)
+        params.push(...filter.turnIds)
+      }
+      if (filter.status) {
+        conditions.push(`status IN (${filter.status.map(() => '?').join(', ')})`)
+        params.push(...filter.status)
+      }
+      if (filter.kind) {
+        conditions.push(`kind IN (${filter.kind.map(() => '?').join(', ')})`)
+        params.push(...filter.kind)
+      }
+      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+      const rows = this.db.prepare(`
+        SELECT ${preview ? PREVIEW_COLUMNS : '*'} FROM assistant_staged_changes
+        ${where} ORDER BY created_at ASC, rowid ASC
+      `).iterate(...params)
+      return Array.from(rows, (row) => rowToChange(row as unknown as StagedChangeRow))
+    }
+
     const ids = sessionId
       ? Array.from(this.bySession.get(sessionId) ?? [])
       : Array.from(this.items.keys())
     const out: StagedChange[] = []
     for (const id of ids) {
-      const c = this.items.get(id)
+      const c = this.get(id)
       if (!c) continue
       if (filter.status && !filter.status.includes(c.status)) continue
       if (filter.kind && !filter.kind.includes(c.kind)) continue
       if (filter.turnId && c.turnId !== filter.turnId) continue
+      if (filter.turnIds && !filter.turnIds.includes(c.turnId)) continue
       out.push(c)
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
