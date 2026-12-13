@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { marked } from 'marked'
 import {
   Eye,
@@ -128,7 +129,10 @@ function buildSelectedReferenceContext() {
 }
 
 function buildGenerationContext() {
+  const writingStyle = buildProjectWritingStyleContext(currentProject.value)
   return {
+    writingStyleLabel: writingStyle.label,
+    writingStylePrompt: writingStyle.prompt,
     projectTitle: currentProject.value?.title ?? '',
     projectGenre: currentProject.value?.genre ?? '',
     projectPlatform: currentProject.value?.targetPlatform || '未指定',
@@ -274,15 +278,6 @@ async function generateAllDocuments(): Promise<void> {
   }
 }
 
-watch(
-  () => currentProject.value?.writingStylePrompt,
-  (value) => {
-    if (!userPrompt.value.trim()) {
-      userPrompt.value = value ?? ''
-    }
-  },
-  { immediate: true }
-)
 </script>
 
 <template>

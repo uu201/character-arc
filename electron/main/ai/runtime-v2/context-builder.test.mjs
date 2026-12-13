@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 
 import {
   ContextBuilder,
   assembleContextBlock
 } from './context-builder.ts'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@shared/writing-styles') {
+      return nextResolve(new URL('../../../shared/writing-styles.ts', import.meta.url).href, context)
+    }
+    if (specifier === './shared' || specifier === '../context-builder') {
+      return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context)
+    }
+    return nextResolve(specifier, context)
+  }
+})
+const { makeProjectBriefProvider } = await import('./providers/project-brief.ts')
 
 const surface = {
   id: 'global-assistant',
@@ -21,6 +35,35 @@ function makeRequest(budgetTokens) {
     budgetTokens
   }
 }
+
+test('项目会话应用显式写作风格，并在关闭时忽略已保存的提示词', async () => {
+  const project = {
+    id: 'project-1',
+    title: '测试项目',
+    writingStylePresetId: 'none',
+    writingStylePrompt: '使用简短对白。'.repeat(40) + '结尾避免总结。'
+  }
+  const builder = new ContextBuilder()
+  builder.register(makeProjectBriefProvider({
+    getSnapshot: () => ({ projects: [project], workspaces: { [project.id]: {} } })
+  }))
+  const build = async () => assembleContextBlock(await builder.build(surface, makeRequest(2048)))
+
+  const disabled = await build()
+  assert.match(disabled, /测试项目/)
+  assert.doesNotMatch(disabled, /项目写作风格|使用简短对白|风格预设只指导/)
+
+  project.writingStylePresetId = 'custom'
+  const custom = await build()
+  assert.ok(custom.includes(project.writingStylePrompt))
+  assert.doesNotMatch(custom, /风格预设只指导/)
+
+  project.writingStylePresetId = 'cinematic-cool'
+  const preset = await build()
+  assert.match(preset, /以用户本轮要求和项目补充风格要求为先/)
+  assert.match(preset, /从视角人物能看见、听见和触及的细节组织画面/)
+  assert.ok(preset.includes('项目补充风格要求\n' + project.writingStylePrompt))
+})
 
 function makeProvider({ id, priority, body, estimatedTokens, truncationHint, build }) {
   return {

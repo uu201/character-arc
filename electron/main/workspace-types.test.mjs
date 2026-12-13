@@ -90,7 +90,7 @@ test('助手执行预算在数据库保存、完整快照和重启后保留，�
 
     const snapshot = normalizeWorkspacePayload({
       theme: 'ocean',
-      projects: [{ id: 'project-1', title: '测试项目' }],
+      projects: [{ id: 'project-1', title: '测试项目', writingStylePresetId: 'none', writingStylePrompt: '用简短对白。' }],
       selectedProjectId: 'project-1',
       workspaces: {},
       appSettings: limits
@@ -106,7 +106,10 @@ test('助手执行预算在数据库保存、完整快照和重启后保留，�
     assert.deepEqual(populatedProgress, [12, 25, 40, 50, 60, 72, 86])
     closeWorkspaceDbForRollback()
     db = await ensureWorkspaceDb()
-    assertLimits(readWorkspaceSnapshot(db).appSettings)
+    const reopenedWorkspace = readWorkspaceSnapshot(db)
+    assertLimits(reopenedWorkspace.appSettings)
+    assert.equal(reopenedWorkspace.projects[0].writingStylePresetId, 'none')
+    assert.equal(reopenedWorkspace.projects[0].writingStylePrompt, '用简短对白。')
 
     db.exec('ALTER TABLE app_settings DROP COLUMN assistant_execution_json')
     closeWorkspaceDbForRollback()

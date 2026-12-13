@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toValue, watch } from 'vue'
 import type { MaybeRefOrGetter } from 'vue'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { BookMarked, FileCheck2, Globe2, Network, Users } from 'lucide-vue-next'
 import { useMessage } from 'naive-ui'
 import type { SelectOption } from 'naive-ui'
@@ -1241,6 +1242,7 @@ export function useGlobalAssistant(options: UseGlobalAssistantOptions = {}) {
     const normalizedPrompt = userPrompt.trim()
     if (!project || !normalizedPrompt || !sessionId) return
     if (isProposalLoading.value) return
+    const writingStyle = buildProjectWritingStyleContext(project)
 
     const requestToken = ++proposalRequestToken
     isProposalLoading.value = true
@@ -1262,8 +1264,8 @@ export function useGlobalAssistant(options: UseGlobalAssistantOptions = {}) {
           projectId: project.id,
           projectTitle: project.title,
           projectGenre: project.genre,
-          writingStyleLabel: project.writingStylePresetId,
-          writingStylePrompt: project.writingStylePrompt,
+          writingStyleLabel: writingStyle.label,
+          writingStylePrompt: writingStyle.prompt,
           assistantMode: activeMode.value,
           userPrompt: normalizedPrompt,
           assistantReply,
@@ -1864,6 +1866,7 @@ export function useGlobalAssistant(options: UseGlobalAssistantOptions = {}) {
     if (!prompt || !sessionId || isSending.value || isRunningAudit.value || isProposalLoading.value) {
       return
     }
+    const writingStyle = buildProjectWritingStyleContext(project)
 
     if (isAuditMode.value) {
       composerValue.value = ''
@@ -1893,8 +1896,8 @@ export function useGlobalAssistant(options: UseGlobalAssistantOptions = {}) {
           projectTitle: project.title,
           projectGenre: project.genre,
           projectWordCount: project.wordCount,
-          writingStyleLabel: project.writingStylePresetId,
-          writingStylePrompt: project.writingStylePrompt,
+          writingStyleLabel: writingStyle.label,
+          writingStylePrompt: writingStyle.prompt,
           assistantMode: activeMode.value,
           currentPanelLabel: resolveViewLabel(),
           chapterId: selectedChapter?.id ?? '',

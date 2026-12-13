@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { NO_WRITING_STYLE, normalizeWritingStylePresetId } from '@shared/writing-styles'
 import type { ChapterMutationEvent, PersistedChapterRecord, SaveChapterOrderRequest, WorkspaceLoadProgress } from '@shared/ipc-types'
 import { FAST_PERSIST_DELAY_MS, formatAutoSaveIntervalLabel, isLiveAutoSaveInterval, resolveAutoSaveDelayMs } from '@/features/settings/autoSave'
 import { createDefaultWorkflowDocuments } from '@/features/novelWorkflow/documents'
@@ -1100,7 +1101,7 @@ export const useAppStore = defineStore('app', () => {
       wordCount: formatProjectWordCount(importedWorkspace.chapters),
       lastEdited: createProjectEditedAt(),
       cover: payload.project?.cover || 'linear-gradient(135deg, #9be15d 0%, #00e3ae 100%)',
-      writingStylePresetId: payload.project?.writingStylePresetId?.trim() || 'cinematic-cool',
+      writingStylePresetId: normalizeWritingStylePresetId(payload.project?.writingStylePresetId),
       writingStylePrompt: payload.project?.writingStylePrompt?.trim() || '',
       chapterAssistantTemplates: normalizeChapterAssistantTemplates(payload.project?.chapterAssistantTemplates),
       novelWorkflowStages: payload.project?.novelWorkflowStages ?? createDefaultNovelWorkflowStages(),
@@ -1478,7 +1479,7 @@ export const useAppStore = defineStore('app', () => {
       wordCount: computedWordCount,
       lastEdited: createProjectEditedAt(),
       cover: payload.project.cover || 'linear-gradient(135deg, #d4fc79 0%, #96e6a1 100%)',
-      writingStylePresetId: payload.project.writingStylePresetId?.trim() || 'cinematic-cool',
+      writingStylePresetId: normalizeWritingStylePresetId(payload.project.writingStylePresetId ?? NO_WRITING_STYLE),
       writingStylePrompt: payload.project.writingStylePrompt?.trim() || '',
       chapterAssistantTemplates: normalizeChapterAssistantTemplates(payload.project.chapterAssistantTemplates),
       novelWorkflowStages: payload.project.novelWorkflowStages ?? createDefaultNovelWorkflowStages(),
@@ -1564,7 +1565,7 @@ export const useAppStore = defineStore('app', () => {
             novelLength: payload.novelLength !== undefined ? payload.novelLength : project.novelLength,
             lastEdited: payload.lastEdited?.trim() || createProjectEditedAt(),
             cover: payload.cover || project.cover,
-            writingStylePresetId: payload.writingStylePresetId?.trim() || project.writingStylePresetId,
+            writingStylePresetId: normalizeWritingStylePresetId(payload.writingStylePresetId ?? project.writingStylePresetId),
             writingStylePrompt:
               payload.writingStylePrompt !== undefined ? payload.writingStylePrompt.trim() : project.writingStylePrompt,
             chapterAssistantTemplates:

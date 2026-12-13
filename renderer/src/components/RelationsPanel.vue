@@ -18,7 +18,7 @@ import { NButton, NCheckbox, NDropdown, NDynamicTags, NForm, NFormItem, NInput, 
 import type { DropdownOption } from 'naive-ui'
 import RelationsGraphView from '@/components/RelationsGraphView.vue'
 import { buildRelationsGraphData } from '@/features/relations/graph'
-import { buildProjectWritingStyleContext } from '@/features/writingStyles/presets'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { useAppStore } from '@/stores/app'
 import { toIpcPayload } from '@/utils/ipcPayload'
 import type { CharacterCard, CharacterRelationship, OrganizationEntry, OrganizationMembership } from '@/types/app'

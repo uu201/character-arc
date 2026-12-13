@@ -1,5 +1,5 @@
 import { pickRelevantInspirationEntries } from '@/features/inspiration/relevance'
-import { buildProjectWritingStyleContext } from '@/features/writingStyles/presets'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import type {
   ChapterDraft,
   CharacterCard,

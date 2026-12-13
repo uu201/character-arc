@@ -1,6 +1,7 @@
 import type { ReferenceStyleMetric } from './referenceAnalysis'
 import type { SkillUsePolicy } from '../shared/assistant-runtime'
 import { normalizeChapterOrder } from '../shared/chapter-order'
+import { normalizeWritingStylePresetId } from '../shared/writing-styles'
 import { normalizeAssistantExecutionSettings, type AssistantExecutionSettings } from '../shared/assistant-execution-settings'
 
 export type KnowledgeDocumentSourceType =
@@ -649,7 +650,7 @@ export function normalizeProjectRecord(
     cover: project.cover || 'linear-gradient(135deg, #d4fc79 0%, #96e6a1 100%)',
     targetPlatform: project.targetPlatform || '',
     coverHistory: Array.isArray(project.coverHistory) ? project.coverHistory : [],
-    writingStylePresetId: project.writingStylePresetId || 'cinematic-cool',
+    writingStylePresetId: normalizeWritingStylePresetId(project.writingStylePresetId),
     writingStylePrompt: project.writingStylePrompt || '',
     novelWorkflowStages: Array.isArray(project.novelWorkflowStages) ? project.novelWorkflowStages : [],
     projectSkills: Array.isArray(project.projectSkills) ? project.projectSkills : [],

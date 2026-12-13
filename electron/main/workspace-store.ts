@@ -3,6 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeAssistantExecutionSettings } from '../shared/assistant-execution-settings'
 import type { WorkspaceLoadProgress } from '../shared/ipc-types'
+import { NO_WRITING_STYLE } from '../shared/writing-styles'
 
 import {
   type KnowledgeDocumentSourceType,
@@ -124,7 +125,7 @@ export async function ensureWorkspaceDb(options: {
       target_platform TEXT NOT NULL DEFAULT '',
       cover_history_json TEXT NOT NULL DEFAULT '[]',
       reference_works_json TEXT NOT NULL DEFAULT '[]',
-      writing_style_preset_id TEXT NOT NULL DEFAULT 'cinematic-cool',
+      writing_style_preset_id TEXT NOT NULL DEFAULT '${NO_WRITING_STYLE}',
       writing_style_prompt TEXT NOT NULL DEFAULT '',
       novel_workflow_stages_json TEXT NOT NULL DEFAULT '[]',
       project_skills_json TEXT NOT NULL DEFAULT '[]',

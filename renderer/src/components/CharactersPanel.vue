@@ -3,7 +3,7 @@ import { computed, nextTick, reactive, ref, watch, type CSSProperties } from 'vu
 import { BookOpenText, LayoutGrid, Link2, MoreVertical, Network, Plus, Rows3, Search, Sparkles } from 'lucide-vue-next'
 import { NButton, NCheckbox, NDropdown, NDynamicTags, NForm, NFormItem, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
-import { buildProjectWritingStyleContext } from '@/features/writingStyles/presets'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { resolveAccentColor, resolveReadableTextColor } from '@/features/relations/graph'
 import { toIpcPayload } from '@/utils/ipcPayload'
 import type { CharacterCard } from '@/types/app'

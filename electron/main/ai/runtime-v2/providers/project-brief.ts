@@ -8,6 +8,7 @@ import type {
   ContextSlice
 } from '@shared/assistant-runtime'
 import type { ContextProvider } from '../context-builder'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { getProjectView, makeSlice, type SnapshotAccessor } from './shared'
 
 export function makeProjectBriefProvider(
@@ -28,8 +29,9 @@ export function makeProjectBriefProvider(
       if (project.genre) lines.push(`- 题材：${project.genre}`)
       if (project.wordCount) lines.push(`- 字数目标：${project.wordCount}`)
       if (project.targetPlatform) lines.push(`- 目标平台：${project.targetPlatform}`)
-      if (project.writingStylePrompt) {
-        lines.push(`- 写作风格：${project.writingStylePrompt.slice(0, 240)}`)
+      const writingStyle = buildProjectWritingStyleContext(project)
+      if (writingStyle.prompt) {
+        lines.push(`- 项目写作风格（仅用于创作内容，并服从用户本轮明确的风格要求）：${writingStyle.prompt}`)
       }
 
       return makeSlice(

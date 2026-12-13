@@ -12,6 +12,7 @@ import type {
 } from '@/types/app'
 import { createOutlineVolume } from '@/features/workspace/outlineVolumes'
 import { normalizeWorldviewType } from '@shared/worldview-type'
+import { NO_WRITING_STYLE } from '@shared/writing-styles'
 
 export interface ProjectWizardValues {
   title: string
@@ -330,7 +331,7 @@ export function createProjectWorkspaceSeedFromSpiral(
       novelLength,
       wordCount: preset.projectWordCount,
       cover: DEFAULT_PROJECT_COVER,
-      writingStylePresetId: 'cinematic-cool',
+      writingStylePresetId: NO_WRITING_STYLE,
       writingStylePrompt: '',
       chapterAssistantTemplates: []
     },
@@ -406,7 +407,7 @@ export function createProjectWorkspaceSeed(
       novelLength,
       wordCount: preset.projectWordCount,
       cover: DEFAULT_PROJECT_COVER,
-      writingStylePresetId: 'cinematic-cool',
+      writingStylePresetId: NO_WRITING_STYLE,
       writingStylePrompt: '',
       chapterAssistantTemplates: []
     },

@@ -1,4 +1,5 @@
 import { toRaw } from 'vue'
+import { normalizeWritingStylePresetId } from '@shared/writing-styles'
 import { normalizeSkillUsePolicy } from '@shared/assistant-runtime'
 import { normalizeChapterOrder } from '@shared/chapter-order'
 import { DEFAULT_ASSISTANT_EXECUTION_SETTINGS, normalizeAssistantExecutionSettings } from '@shared/assistant-execution-settings'
@@ -102,7 +103,7 @@ export function normalizeProjectSummary(project: ProjectSummary): ProjectSummary
     premise: typeof project.premise === 'string' ? project.premise.trim() : undefined,
     novelLength: normalizeNovelLength(project.novelLength),
     wordCount: project.wordCount?.trim() || '待统计',
-    writingStylePresetId: project.writingStylePresetId?.trim() || 'cinematic-cool',
+    writingStylePresetId: normalizeWritingStylePresetId(project.writingStylePresetId),
     writingStylePrompt: project.writingStylePrompt?.trim() || '',
     chapterAssistantTemplates: normalizeChapterAssistantTemplates(project.chapterAssistantTemplates),
     novelWorkflowStages: normalizeNovelWorkflowStages(project.novelWorkflowStages),

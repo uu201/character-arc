@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import type { ComputedRef } from 'vue'
 import { getPlainTextFromEditorContent } from '@/features/chapters/editorContent'
-import { buildProjectWritingStyleContext } from '@/features/writingStyles/presets'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { useAppStore } from '@/stores/app'
 import { toIpcPayload } from '@/utils/ipcPayload'
 

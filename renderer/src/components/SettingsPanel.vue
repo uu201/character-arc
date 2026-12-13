@@ -4,7 +4,7 @@ import { Archive, FileJson, FileStack, FileText, Lightbulb, Moon, Network, PenTo
 import { NButton, NCard, NFormItem, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { getPlainTextFromEditorContent } from '@/features/chapters/editorContent'
 import { autoSaveOptions } from '@/features/settings/autoSave'
-import { buildProjectWritingStyleContext, writingStylePresets } from '@/features/writingStyles/presets'
+import { buildProjectWritingStyleContext, CUSTOM_WRITING_STYLE, NO_WRITING_STYLE, normalizeWritingStylePresetId, writingStylePresets } from '@shared/writing-styles'
 import ProjectArchiveImportModal from '@/components/ProjectArchiveImportModal.vue'
 import ProjectSkillsPanel from '@/components/ProjectSkillsPanel.vue'
 import { useAppStore } from '@/stores/app'
@@ -23,8 +23,13 @@ const archiveImportRef = ref<{
   isInspectingArchive: boolean
 } | null>(null)
 const isExportingArchive = ref(false)
-const draftWritingStylePresetId = ref('')
+const draftWritingStylePresetId = ref(NO_WRITING_STYLE)
 const draftWritingStylePrompt = ref('')
+const writingStyleOptions = [
+  { label: '不使用', value: NO_WRITING_STYLE },
+  { label: '自定义', value: CUSTOM_WRITING_STYLE },
+  ...writingStylePresets.map(({ id, label }) => ({ label, value: id }))
+]
 
 const autoSaveSelectOptions = [...autoSaveOptions]
 const uiScaleOptions = [
@@ -42,6 +47,13 @@ const activeWritingStyle = computed(() =>
     writingStylePrompt: draftWritingStylePrompt.value
   })
 )
+const isWritingStyleOff = computed(() => draftWritingStylePresetId.value === NO_WRITING_STYLE)
+const isCustomWritingStyle = computed(() => draftWritingStylePresetId.value === CUSTOM_WRITING_STYLE)
+const activeStyleDescription = computed(() => {
+  if (isWritingStyleOff.value) return 'AI 请求会省略项目写作风格。已填写的风格提示词会保留。'
+  if (isCustomWritingStyle.value) return '使用你填写的提示词来指导写作。'
+  return writingStylePresets.find((preset) => preset.id === draftWritingStylePresetId.value)?.description
+})
 const hasStyleDraftChanges = computed(() => {
   const project = appStore.currentProject
   if (!project) {
@@ -49,17 +61,20 @@ const hasStyleDraftChanges = computed(() => {
   }
 
   return (
-    draftWritingStylePresetId.value !== (project.writingStylePresetId ?? '') ||
-    draftWritingStylePrompt.value !== (project.writingStylePrompt ?? '')
+    draftWritingStylePresetId.value !== normalizeWritingStylePresetId(project.writingStylePresetId) ||
+    draftWritingStylePrompt.value.trim() !== (project.writingStylePrompt ?? '').trim()
   )
 })
+const canSaveWritingStyle = computed(() =>
+  hasStyleDraftChanges.value && (!isCustomWritingStyle.value || Boolean(activeWritingStyle.value.prompt))
+)
 function saveWritingStyleSettings(): void {
-  if (!appStore.currentProject?.id) {
+  if (!appStore.currentProject?.id || !canSaveWritingStyle.value) {
     return
   }
 
   appStore.updateProject(appStore.currentProject.id, {
-    writingStylePresetId: draftWritingStylePresetId.value || 'cinematic-cool',
+    writingStylePresetId: draftWritingStylePresetId.value,
     writingStylePrompt: draftWritingStylePrompt.value
   })
   message.success('写作风格设置已保存')
@@ -273,10 +288,14 @@ async function handleExportChaptersJson(): Promise<void> {
 }
 
 watch(
-  () => appStore.currentProject,
-  (project) => {
-    draftWritingStylePresetId.value = project?.writingStylePresetId ?? ''
-    draftWritingStylePrompt.value = project?.writingStylePrompt ?? ''
+  [
+    () => appStore.currentProject?.id,
+    () => appStore.currentProject?.writingStylePresetId,
+    () => appStore.currentProject?.writingStylePrompt
+  ],
+  ([projectId, presetId, prompt]) => {
+    draftWritingStylePresetId.value = projectId ? normalizeWritingStylePresetId(presetId) : NO_WRITING_STYLE
+    draftWritingStylePrompt.value = prompt ?? ''
   },
   { immediate: true }
 )
@@ -404,51 +423,35 @@ watch(
         <template #header>
           <div class="block-title">
             <PenTool :size="18" />
-            <span>写作风格系统</span>
+            <span>写作风格</span>
           </div>
         </template>
-        <div class="style-hero">
-          <div>
-            <strong>{{ activeWritingStyle.label }}</strong>
-            <p>{{ activeWritingStyle.description }}</p>
-          </div>
-          <span class="style-hero-badge">项目默认风格</span>
-        </div>
-        <div class="style-preset-grid">
-          <button
-            v-for="preset in writingStylePresets"
-            :key="preset.id"
-            class="style-preset-card"
-            :class="{ active: draftWritingStylePresetId === preset.id }"
-            :style="{ background: appStore.appSettings.darkMode ? preset.accentDark : preset.accent }"
-            @click="draftWritingStylePresetId = preset.id"
-          >
-            <strong>{{ preset.label }}</strong>
-            <span>{{ preset.description }}</span>
-          </button>
-        </div>
-        <n-form-item label="补充风格要求">
+        <n-form-item label="项目写作风格">
+          <n-select v-model:value="draftWritingStylePresetId" :options="writingStyleOptions" />
+        </n-form-item>
+        <p class="style-description">{{ activeStyleDescription }}</p>
+        <n-form-item
+          v-if="!isWritingStyleOff"
+          :label="isCustomWritingStyle ? '自定义风格提示词' : '补充风格要求（可选）'"
+          :required="isCustomWritingStyle"
+        >
           <n-input
             type="textarea"
             :autosize="{ minRows: 4, maxRows: 7 }"
             v-model:value="draftWritingStylePrompt"
-            placeholder="例如：对话更克制，避免现代网络口头禅；环境描写多用霓虹、雨幕、金属反光等意象。"
+            placeholder="例如：对话简短克制，用动作和停顿表现情绪。"
           />
         </n-form-item>
+        <n-form-item v-if="!isWritingStyleOff && !isCustomWritingStyle" label="写作风格提示词预览">
+          <div class="style-prompt-preview">{{ activeWritingStyle.prompt }}</div>
+        </n-form-item>
         <div class="style-save-row">
-          <div class="style-save-hint">
-            <strong>保存前预览</strong>
-            <span>修改风格预设或补充规则后，需要点击保存才会写入当前项目。</span>
-          </div>
-          <n-button type="primary" round strong :disabled="!hasStyleDraftChanges" @click="saveWritingStyleSettings">
+          <n-button type="primary" round strong :disabled="!canSaveWritingStyle" @click="saveWritingStyleSettings">
             <template #icon>
               <Save :size="16" />
             </template>
             保存设置
           </n-button>
-        </div>
-        <div class="style-footnote">
-          当前章节助理、灵感生成、大纲扩写和角色/设定生成都会优先参考这里的项目风格。
         </div>
       </n-card>
 
@@ -497,125 +500,32 @@ watch(
   box-shadow: var(--arc-shadow-sm);
 }
 
-.style-hero {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  border: 1px solid var(--arc-border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--arc-primary) 4%, var(--arc-bg-surface));
-  padding: 16px 18px;
-  margin-bottom: 16px;
-}
-
-.style-hero strong {
-  display: block;
-  color: var(--arc-text-primary);
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.style-hero p {
-  margin: 8px 0 0;
+.style-description {
+  margin: -8px 0 16px;
   color: var(--arc-text-secondary);
   font-size: 13px;
-  line-height: 1.7;
-}
-
-.style-hero-badge {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--arc-primary) 8%, var(--arc-bg-surface));
-  color: var(--arc-primary);
-  font-size: 11px;
-  font-weight: 800;
-  padding: 7px 10px;
-  white-space: nowrap;
-}
-
-.style-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.style-preset-card {
-  display: flex;
-  min-height: 96px;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  border: 1px solid var(--arc-border);
-  border-radius: 8px;
-  color: var(--arc-text-primary);
-  cursor: pointer;
-  padding: 14px;
-  text-align: left;
-  transition:
-    transform 0.2s ease,
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
-}
-
-.style-preset-card:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 14px 28px rgba(15, 23, 42, 0.05);
-}
-
-.style-preset-card.active {
-  border-color: color-mix(in srgb, var(--arc-primary) 34%, var(--arc-bg-mix));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--arc-primary) 10%, transparent);
-}
-
-.style-preset-card strong {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--arc-text-primary);
-}
-
-.style-preset-card span {
-  color: var(--arc-text-secondary);
-  font-size: 12px;
   line-height: 1.6;
 }
 
-.style-footnote {
-  color: var(--arc-text-secondary);
-  font-size: 12px;
+.style-prompt-preview {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--arc-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--arc-text-primary) 3%, var(--arc-bg-surface));
+  color: var(--arc-text-primary);
+  font-size: 13px;
   line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 
 .style-save-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-top: 14px;
-  padding: 14px 16px;
-  border: 1px solid var(--arc-border);
-  border-radius: 8px;
-  background: var(--arc-bg-surface);
-}
-
-.style-save-hint {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.style-save-hint strong {
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.style-save-hint span {
-  color: var(--arc-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
+  justify-content: flex-end;
 }
 
 .block-title {
@@ -748,10 +658,6 @@ watch(
 }
 
 @media (max-width: 760px) {
-  .style-preset-grid {
-    grid-template-columns: 1fr;
-  }
-
   .setting-row {
     align-items: flex-start;
     flex-direction: column;

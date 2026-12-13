@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { Ref } from 'vue'
+import { buildProjectWritingStyleContext } from '@shared/writing-styles'
 import { buildChapterFirstDraftContext, buildOutlineItemContext, type ChapterFirstDraftContextInput } from '@/features/ai/chapterAssistantContext'
 import {
   ensureEditorHtmlContent,
@@ -546,6 +547,7 @@ export function useChapterFirstDraft(): {
     const chapterVolume = appStore.selectedChapterVolume
     if (!chapter || !project || !chapterVolume) return
     if (isGenerating.value) return
+    const writingStyle = buildProjectWritingStyleContext(project)
 
     registerStreamListener()
     isGenerating.value = true
@@ -885,8 +887,8 @@ export function useChapterFirstDraft(): {
                         measuredWordCount,
                         projectTitle: project.title,
                         projectGenre: project.genre,
-                        writingStyleLabel: project.writingStylePresetId,
-                        writingStylePrompt: project.writingStylePrompt,
+                        writingStyleLabel: writingStyle.label,
+                        writingStylePrompt: writingStyle.prompt,
                         auditIssues: criticalIssues,
                         chapterMemoText: formatMemoForRepair(chapterMemo),
                         ...repairSkillContext,
@@ -925,8 +927,8 @@ export function useChapterFirstDraft(): {
                   projectGenre: project.genre,
                   chapterTitle: chapter.title,
                   chapterSummary: chapter.summary,
-                  writingStyleLabel: project.writingStylePresetId,
-                  writingStylePrompt: project.writingStylePrompt,
+                  writingStyleLabel: writingStyle.label,
+                  writingStylePrompt: writingStyle.prompt,
                   sourceText: finalText,
                   ...humanizeSkillContext,
                   userPrompt: steps.humanize.userPrompt
