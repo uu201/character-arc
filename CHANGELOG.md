@@ -4,6 +4,25 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.23.8] - 2026-12-17
+
+- **项目写作风格**可关闭、选用六种内置预设或自定义提示词，设置时可实时预览完整提示词。各 AI 写作功能统一使用这项设置，新项目默认关闭。
+- **章节暂存**删除时只处理选中的提案。同一轮对同一处的连续修改会合并，互不影响的编辑和章末追加可以分别写回。写回时会核对原文，避免覆盖后续编辑。
+- **工作区加载**启动时分阶段显示进度，失败后可重试。旧工作区缺少应用设置时，可用默认设置打开。AI 暂存预览按会话加载，减少大批量暂存时的等待。
+
+### 下载说明
+
+版本发布后，打开 [v1.23.8 发布页][1.23.8]，在「Assets（下载文件）」中按系统和芯片选择安装包。
+
+- **Windows Intel／AMD 电脑**下载 `CharacterArc-1.23.8-x64-setup.exe`。
+- **Windows ARM 电脑**下载 `CharacterArc-1.23.8-arm64-setup.exe`。
+- **Mac（Apple M 系列芯片）**下载 `CharacterArc-1.23.8-mac-arm64.dmg`，也可选同架构的 `.zip`。
+- **Mac（Intel 芯片）**下载 `CharacterArc-1.23.8-mac-x64.dmg`，也可选同架构的 `.zip`。
+- **Linux Intel／AMD 电脑**选择 `x86_64` 的 `.AppImage`，Debian、Ubuntu 也可选 `amd64` 的 `.deb`。
+- **Linux ARM 设备**选择 `arm64` 的 `.AppImage`，Debian、Ubuntu 也可选 `arm64` 的 `.deb`。
+
+[1.23.8]: https://github.com/uu201/character-arc/releases/tag/v1.23.8
+
 ## [1.23.7] - 2026-12-05
 
 ### 章节改写与对比
