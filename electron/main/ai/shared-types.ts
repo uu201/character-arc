@@ -130,6 +130,7 @@ export type AiRunUsage = {
 }
 
 export type AiRunMeta = {
+  modelRequests?: import('@shared/ai-model-request').AiModelRequestTrace[]
   task: AiTaskName
   projectId: string
   chapterId?: string

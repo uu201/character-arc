@@ -108,10 +108,6 @@ function coerceLightweightArgs(
   plan: AssistantRuntimePlan
 ): Record<string, unknown> {
   const next = { ...args }
-  if (toolName === 'search_project') {
-    const max = typeof next.max_results === 'number' ? next.max_results : plan.defaultReadLimit
-    next.max_results = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : plan.defaultReadLimit
-  }
   if (toolName === 'read_project_data') {
     const hasPreciseTarget = Boolean(String(next.entity_id ?? '').trim() || String(next.doc_key ?? '').trim())
     const entityType = String(next.entity_type ?? '').trim()

@@ -668,6 +668,7 @@ export interface AiRunUsage {
 
 /** AI 调用运行记录 */
 export interface AiRunRecord {
+  modelRequests?: import('@shared/ai-model-request').AiModelRequestTrace[]
   /** 运行记录唯一标识 */
   id: string
   /** 可选关联项目 ID；空字符串表示全局调用，不影响日志记录与生命周期 */

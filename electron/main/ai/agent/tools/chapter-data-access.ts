@@ -47,13 +47,23 @@ function normalizeSearchScope(scope?: string[]): Set<string> | null {
   return new Set(scope.map((item) => String(item).trim()).filter(Boolean))
 }
 
-function truncateSnippet(value: string, maxLength = 500): string {
-  const normalized = value.trim()
-  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized
+const SEARCH_EXCERPT_CHARS = 1000
+
+function matchesQuery(query: string, field: string): boolean {
+  return field.toLowerCase().includes(query)
 }
 
-function matchesQuery(query: string, ...fields: string[]): boolean {
-  return fields.some((field) => field.toLowerCase().includes(query))
+function buildSearchExcerpt(fields: string[], queries: string[]): string {
+  const matchingField = fields.find((field) => queries.some((query) => matchesQuery(query, field)))
+  const text = (matchingField || fields.find(Boolean) || '').trim()
+  if (text.length <= SEARCH_EXCERPT_CHARS) return text
+
+  const lower = text.toLowerCase()
+  const hits = queries.map((query) => lower.indexOf(query)).filter((index) => index >= 0)
+  const firstHit = hits.length ? Math.min(...hits) : 0
+  const start = Math.min(text.length - SEARCH_EXCERPT_CHARS, Math.max(0, firstHit - 250))
+  const end = start + SEARCH_EXCERPT_CHARS
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
 }
 
 function normalizeNaturalRef(value: string): string {
@@ -213,73 +223,79 @@ export async function commitChapterEdit(
 
 export async function searchProjectData(
   projectId: string,
-  query: string,
+  query: string | readonly string[],
   scope?: string[],
   maxResults = 10
 ): Promise<SearchResult[]> {
+  const queries = [...new Set((typeof query === 'string' ? [query] : query)
+    .map((term) => term.trim().toLowerCase()).filter(Boolean))]
+  if (!queries.length || maxResults < 1) return []
+
   const db = await ensureWorkspaceDb()
-  const results: SearchResult[] = []
-  const normalizedQuery = query.trim().toLowerCase()
   const scopeSet = normalizeSearchScope(scope)
   const shouldSearch = (name: string) => !scopeSet || scopeSet.has(name)
+  const candidates: Array<{
+    result: Omit<SearchResult, 'content'>
+    evidence: string[]
+    matchedQueries: string[]
+    score: number
+  }> = []
 
-  const push = (result: SearchResult): void => {
-    if (results.length < maxResults) {
-      results.push(result)
-    }
+  const collect = (
+    entityType: string,
+    entityId: string,
+    title: string,
+    evidence: string[],
+    metadata: string[] = [],
+    ordinalQueries: string[] = []
+  ): void => {
+    const normalizedTitle = title.toLowerCase()
+    const matches = queries.map((term) => {
+      if (ordinalQueries.includes(term)) return 4
+      if (normalizedTitle === term || metadata.some((field) => field.toLowerCase() === term)) return 3
+      if (normalizedTitle.includes(term)) return 2
+      return [...evidence, ...metadata].some((field) => matchesQuery(term, field)) ? 1 : 0
+    })
+    const score = Math.max(...matches)
+    if (score === 0) return
+    candidates.push({
+      result: { entityType, entityId, type: entityType, title },
+      evidence,
+      matchedQueries: queries.filter((_, index) => matches[index] > 0),
+      score
+    })
   }
 
   if (shouldSearch('worldview')) {
     const rows = db.prepare('SELECT id, title, content FROM worldview_entries WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const content = String(row.content)
-      if (matchesQuery(normalizedQuery, title, content)) {
-        push({ entityType: 'worldview', entityId: id, type: 'worldview', title, content: truncateSnippet(content) })
-      }
+      collect('worldview', id, title, [content])
     }
   }
 
   if (shouldSearch('characters')) {
     const rows = db.prepare('SELECT id, name, role, description FROM characters WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const name = String(row.name)
       const role = String(row.role ?? '')
       const description = String(row.description ?? '')
-      if (matchesQuery(normalizedQuery, name, role, description)) {
-        push({
-          entityType: 'characters',
-          entityId: id,
-          type: 'characters',
-          title: role ? `${name} (${role})` : name,
-          content: truncateSnippet(description)
-        })
-      }
+      collect('characters', id, role ? `${name} (${role})` : name, [description], [name, role])
     }
   }
 
   if (shouldSearch('organizations')) {
     const rows = db.prepare('SELECT id, name, type, description, motto FROM organizations WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const name = String(row.name)
       const type = String(row.type ?? '')
       const description = String(row.description ?? '')
       const motto = String(row.motto ?? '')
-      if (matchesQuery(normalizedQuery, name, type, description, motto)) {
-        push({
-          entityType: 'organizations',
-          entityId: id,
-          type: 'organizations',
-          title: type ? `${name} (${type})` : name,
-          content: truncateSnippet([description, motto ? `Motto: ${motto}` : ''].filter(Boolean).join(' | '))
-        })
-      }
+      collect('organizations', id, type ? `${name} (${type})` : name, [description, motto], [name, type])
     }
   }
 
@@ -290,243 +306,131 @@ export async function searchProjectData(
     const orgMap = new Map(orgs.map((item) => [String(item.id), String(item.name)]))
     const rows = db.prepare('SELECT id, character_id, organization_id, role, notes FROM organization_memberships WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const character = charMap.get(String(row.character_id)) ?? String(row.character_id)
       const organization = orgMap.get(String(row.organization_id)) ?? String(row.organization_id)
       const role = String(row.role ?? '')
       const notes = String(row.notes ?? '')
       const title = `${character} -> ${organization}${role ? ` (${role})` : ''}`
-      if (matchesQuery(normalizedQuery, character, organization, role, notes)) {
-        push({
-          entityType: 'organization_memberships',
-          entityId: id,
-          type: 'organization_memberships',
-          title,
-          content: truncateSnippet(notes)
-        })
-      }
+      collect('organization_memberships', id, title, [notes], [character, organization, role])
     }
   }
 
   if (shouldSearch('relationships')) {
     const rows = db.prepare('SELECT id, from_character_id, to_character_id, type, description FROM character_relationships WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const from = String(row.from_character_id)
       const to = String(row.to_character_id)
       const type = String(row.type ?? '')
       const description = String(row.description ?? '')
       const title = `${from} -> ${to}${type ? ` (${type})` : ''}`
-      if (matchesQuery(normalizedQuery, title, description, type)) {
-        push({
-          entityType: 'relationships',
-          entityId: id,
-          type: 'relationships',
-          title,
-          content: truncateSnippet(description)
-        })
-      }
+      collect('relationships', id, title, [description], [type])
     }
   }
 
   if (shouldSearch('outline')) {
     const rows = db.prepare('SELECT id, title, summary, conflict FROM outline_items WHERE project_id = ? ORDER BY sort_order').all(projectId) as Record<string, unknown>[]
-    const ordinal = parseOrdinalRef(query)
-    if (ordinal !== null && ordinal >= 1 && ordinal <= rows.length) {
-      const row = rows[ordinal - 1]
-      const id = String(row.id)
+    const ordinalQueries = queries.map((term) => ({ term, ordinal: parseOrdinalRef(term) }))
+    for (const [index, row] of rows.entries()) {
+      const ordinal = index + 1
+      const terms = ordinalQueries.filter((entry) => entry.ordinal === ordinal).map((entry) => entry.term)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
       const conflict = String(row.conflict ?? '')
-      push({
-        entityType: 'outline',
-        entityId: id,
-        type: 'outline',
-        title: `${ordinal}. ${title}`,
-        content: truncateSnippet([summary, conflict].filter(Boolean).join(' | '))
-      })
-    }
-    for (const row of rows) {
-      if (results.length >= maxResults) break
-      const id = String(row.id)
-      const title = String(row.title)
-      const summary = String(row.summary ?? '')
-      const conflict = String(row.conflict ?? '')
-      if (matchesQuery(normalizedQuery, title, summary, conflict)) {
-        push({
-          entityType: 'outline',
-          entityId: id,
-          type: 'outline',
-          title,
-          content: truncateSnippet([summary, conflict].filter(Boolean).join(' | '))
-        })
-      }
+      collect('outline', String(row.id), terms.length ? `${ordinal}. ${title}` : title, [summary, conflict], [title], terms)
     }
   }
 
   if (shouldSearch('chapters')) {
     const rows = db.prepare('SELECT id, title, summary, content FROM chapters WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
       const content = stripHtmlTags(String(row.content ?? ''))
-      if (matchesQuery(normalizedQuery, title, summary, content)) {
-        push({
-          entityType: 'chapters',
-          entityId: id,
-          type: 'chapters',
-          title,
-          content: truncateSnippet(summary || content, 500)
-        })
-      }
+      collect('chapters', id, title, [summary, content])
     }
   }
 
   if (shouldSearch('knowledge')) {
     const rows = db.prepare('SELECT id, title, content, summary FROM knowledge_documents WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
       const content = String(row.content ?? '')
-      if (matchesQuery(normalizedQuery, title, summary, content)) {
-        push({
-          entityType: 'knowledge',
-          entityId: id,
-          type: 'knowledge',
-          title,
-          content: truncateSnippet(summary || content)
-        })
-      }
+      collect('knowledge', id, title, [summary, content])
     }
   }
 
   if (shouldSearch('deconstruction_library')) {
     const rows = db.prepare("SELECT id, title, content, summary, source_label FROM knowledge_documents WHERE project_id = '' OR project_id IS NULL").all() as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
       const content = String(row.content ?? '')
       const sourceLabel = String(row.source_label ?? '')
-      if (matchesQuery(normalizedQuery, title, summary, content, sourceLabel)) {
-        push({
-          entityType: 'deconstruction_library',
-          entityId: id,
-          type: 'deconstruction_library',
-          title,
-          content: truncateSnippet(summary || content)
-        })
-      }
+      collect('deconstruction_library', id, title, [summary, content], [sourceLabel])
     }
   }
 
   if (shouldSearch('available_deconstructions')) {
     const rows = readPublicReferenceWorkRows(db)
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const source = String(row.source ?? '')
       const notes = String(row.notes ?? '')
       const fileName = String(row.file_name ?? '')
       const analysis = String(row.analysis_json ?? '')
-      if (matchesQuery(normalizedQuery, title, source, notes, fileName, analysis)) {
-        push({
-          entityType: 'available_deconstructions',
-          entityId: id,
-          type: 'available_deconstructions',
-          title,
-          content: truncateSnippet(notes || analysis)
-        })
-      }
+      collect('available_deconstructions', id, title, [notes, analysis], [source, fileName])
     }
   }
 
   if (shouldSearch('reference_works')) {
     const rows = db.prepare('SELECT id, title, source, notes, file_name, analysis_json FROM reference_works').all() as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const source = String(row.source ?? '')
       const notes = String(row.notes ?? '')
       const fileName = String(row.file_name ?? '')
       const analysis = String(row.analysis_json ?? '')
-      if (matchesQuery(normalizedQuery, title, source, notes, fileName, analysis)) {
-        push({
-          entityType: 'reference_works',
-          entityId: id,
-          type: 'reference_works',
-          title,
-          content: truncateSnippet(notes || analysis)
-        })
-      }
+      collect('reference_works', id, title, [notes, analysis], [source, fileName])
     }
   }
 
   if (shouldSearch('inspiration')) {
     const rows = db.prepare('SELECT id, title, content, source FROM inspiration_entries WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const content = String(row.content ?? '')
       const source = String(row.source ?? '')
-      if (matchesQuery(normalizedQuery, title, content, source)) {
-        push({
-          entityType: 'inspiration',
-          entityId: id,
-          type: 'inspiration',
-          title,
-          content: truncateSnippet(content)
-        })
-      }
+      collect('inspiration', id, title, [content], [source])
     }
   }
 
   if (shouldSearch('plot_threads')) {
     const rows = db.prepare('SELECT id, title, description FROM plot_threads WHERE project_id = ?').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const description = String(row.description ?? '')
-      if (matchesQuery(normalizedQuery, title, description)) {
-        push({
-          entityType: 'plot_threads',
-          entityId: id,
-          type: 'plot_threads',
-          title,
-          content: truncateSnippet(description)
-        })
-      }
+      collect('plot_threads', id, title, [description])
     }
   }
 
   if (shouldSearch('workflow_documents')) {
     const rows = db.prepare('SELECT id, title, doc_key, content FROM workflow_documents WHERE project_id = ? ORDER BY sort_order').all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const docKey = String(row.doc_key ?? '')
       const content = String(row.content ?? '')
-      if (matchesQuery(normalizedQuery, title, docKey, content)) {
-        push({
-          entityType: 'workflow_documents',
-          entityId: id,
-          type: 'workflow_documents',
-          title: docKey ? `${title} (${docKey})` : title,
-          content: truncateSnippet(content)
-        })
-      }
+      collect('workflow_documents', id, title, [content], [docKey])
     }
   }
 
@@ -538,22 +442,27 @@ export async function searchProjectData(
       ORDER BY updated_at DESC
     `).all(projectId) as Record<string, unknown>[]
     for (const row of rows) {
-      if (results.length >= maxResults) break
       const id = String(row.id)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
       const content = String(row.content ?? '')
-      if (matchesQuery(normalizedQuery, title, summary, content)) {
-        push({
-          entityType: 'project_constraints',
-          entityId: id,
-          type: 'project_constraints',
-          title,
-          content: truncateSnippet(summary || content)
-        })
-      }
+      collect('project_constraints', id, title, [summary, content])
     }
   }
 
-  return results
+  candidates.sort((a, b) => b.score - a.score || b.matchedQueries.length - a.matchedQueries.length)
+  const selected = new Set<typeof candidates[number]>()
+  for (const term of queries) {
+    if (selected.size >= maxResults) break
+    const best = candidates.find((candidate) => candidate.matchedQueries.includes(term))
+    if (best) selected.add(best)
+  }
+  for (const candidate of candidates) {
+    if (selected.size >= maxResults) break
+    selected.add(candidate)
+  }
+  return [...selected].map(({ result, evidence, matchedQueries }) => ({
+    ...result,
+    content: buildSearchExcerpt(evidence, matchedQueries)
+  }))
 }

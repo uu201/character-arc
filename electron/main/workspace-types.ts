@@ -65,6 +65,7 @@ export type WorkspaceAiRunKnowledgeItem = {
 export type WorkspaceAiRunStatus = 'running' | 'success' | 'error' | 'canceled'
 
 export type WorkspaceAiRunRecord = {
+  modelRequests?: import('../shared/ai-model-request').AiModelRequestTrace[]
   id: string
   projectId: string
   chapterId?: string

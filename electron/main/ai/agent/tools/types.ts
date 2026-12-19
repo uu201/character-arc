@@ -17,6 +17,8 @@ export type ToolContext = {
 
 export type ToolHandlerResult = {
   content: string
+  /** Source-linked excerpt from this result that can replace it in later model requests. */
+  contextExcerpt?: string
   isError?: boolean
   /** 仅技能加载工具返回，用于记录规范 ID、补选回执与后续流程授权。 */
   loadedSkill?: { id: string; name: string }
@@ -30,4 +32,6 @@ export type ToolHandler = (
 export type Tool = {
   definition: ToolDefinition
   handler: ToolHandler
+  /** Set to false when the same input must observe or update current state. */
+  reuseResult?: false
 }

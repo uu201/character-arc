@@ -12,6 +12,13 @@ const fetchedModels = ref<Array<{ id: string }>>([])
 const logVisible = ref(false)
 const LOG_PAGE_SIZE = 30
 const visibleLogCount = ref(LOG_PAGE_SIZE)
+const requestPhases = {
+  initial: '首轮',
+  'tool-continuation': '工具后续',
+  'staging-recovery': '暂存补齐',
+  'final-synthesis': '收尾'
+} as const
+const requestStatuses = { ok: '成功', error: '失败', canceled: '已取消' } as const
 
 const profileOptions = computed(() =>
   appStore.appSettings.aiProfiles.map(p => ({ label: p.name, value: p.id }))
@@ -319,6 +326,17 @@ function loadMoreAiRunLogs(): void {
         <div v-if="item.chapterTitle" class="ai-log-card__chapter">
           关联章节：{{ item.chapterTitle }}
         </div>
+
+        <details v-if="item.run.modelRequests?.length" class="ai-log-card__chapter">
+          <summary>模型请求 · {{ item.run.modelRequests.length }} 次</summary>
+          <div v-for="(request, index) in item.run.modelRequests" :key="index">
+            {{ index + 1 }}. {{ requestPhases[request.phase] }} {{ request.step }} · {{ requestStatuses[request.status] }}
+            <template v-if="request.httpStatus"> · HTTP {{ request.httpStatus }}</template>
+            <template v-if="request.finishReason"> · {{ request.finishReason }}</template>
+            · {{ request.durationMs }} ms
+            · 输入 {{ request.inputTokens ?? '—' }} · 缓存读取 {{ request.cacheReadTokens ?? '—' }} · 缓存写入 {{ request.cacheWriteTokens ?? '—' }} · 输出 {{ request.outputTokens ?? '—' }}
+          </div>
+        </details>
 
         <div v-if="item.run.responsePreview" class="ai-log-card__preview">
           <span class="ai-log-card__section-label">响应预览</span>

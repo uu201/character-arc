@@ -55,6 +55,7 @@ export function createSkillInteractionTools(deps: {
       return { content: '已向用户提出问题，流程在此暂停。收到真实回答前不要执行后续步骤。' }
     }
   }, {
+    reuseResult: false,
     definition: {
       name: 'skill_workflow',
       description: '记录技能流程的当前步骤及进度。开始步骤用 running，完成实际工作后用 completed；不要提前标记后续步骤完成。用户需要判断时改用 skill_ask_user 暂停。',

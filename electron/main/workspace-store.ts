@@ -1010,7 +1010,7 @@ export function readWorkspaceSnapshot(
       startedAt: row.startedAt as string,
       finishedAt: (row.finishedAt as string) || undefined,
       durationMs: typeof row.durationMs === 'number' ? row.durationMs : undefined,
-      usage: parseJson(row.usageJson as string, {} as NonNullable<WorkspaceAiRunRecord['usage']>),
+      ...readAiRunMetrics(row.usageJson as string),
       usedKnowledge: parseJson(row.usedKnowledgeJson as string, [] as WorkspaceAiRunKnowledgeItem[]),
       toolCalls: parseJson(row.toolCallsJson as string, [] as NonNullable<WorkspaceAiRunRecord['toolCalls']>),
       repairTriggered: Boolean(row.repairTriggered),
@@ -1322,7 +1322,7 @@ export function readWorkspaceSnapshot(
     startedAt: row.startedAt as string,
     finishedAt: (row.finishedAt as string) || undefined,
     durationMs: typeof row.durationMs === 'number' ? row.durationMs : undefined,
-    usage: parseJson(row.usageJson as string, {} as NonNullable<WorkspaceAiRunRecord['usage']>),
+    ...readAiRunMetrics(row.usageJson as string),
     usedKnowledge: parseJson(row.usedKnowledgeJson as string, [] as WorkspaceAiRunKnowledgeItem[]),
     toolCalls: parseJson(row.toolCallsJson as string, [] as NonNullable<WorkspaceAiRunRecord['toolCalls']>),
     repairTriggered: Boolean(row.repairTriggered),
@@ -2041,7 +2041,7 @@ export function writeWorkspaceSnapshot(db: DatabaseSync, payload: WorkspacePaylo
         typeof run.durationMs === 'number' ? Math.max(0, Math.round(run.durationMs)) : null,
         JSON.stringify(run.usedKnowledge ?? []),
         JSON.stringify(run.toolCalls ?? []),
-        JSON.stringify(run.usage ?? {}),
+        JSON.stringify({ ...run.usage, modelRequests: run.modelRequests }),
         run.repairTriggered ? 1 : 0,
         run.error ?? '',
         run.responsePreview ?? '',
@@ -2140,6 +2140,11 @@ export function writeWorkspaceSnapshot(db: DatabaseSync, payload: WorkspacePaylo
     db.exec('ROLLBACK')
     throw error
   }
+}
+
+function readAiRunMetrics(value: string): Pick<WorkspaceAiRunRecord, 'usage' | 'modelRequests'> {
+  const { modelRequests, ...usage } = parseJson<NonNullable<WorkspaceAiRunRecord['usage']> & Pick<WorkspaceAiRunRecord, 'modelRequests'>>(value, {}) ?? {}
+  return { usage, modelRequests: Array.isArray(modelRequests) ? modelRequests : undefined }
 }
 
 function parseJson<T>(value: string | undefined, fallback: T): T {

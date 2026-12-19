@@ -26,7 +26,7 @@ const TERMINAL_SSE_EVENT_TYPES: ReadonlySet<string> = new Set([
  * 判断一条完整 SSE event 是否已代表模型响应终止。
  * 部分兼容网关发完终止事件后会继续保持 HTTP 连接，不能依赖 EOF 收尾。
  */
-export function isTerminalSseEvent(event: string): boolean {
+export function isTerminalSseEvent(event: string, acceptChatFinish = true): boolean {
   for (const line of event.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (trimmed.startsWith('event:')) {
@@ -50,8 +50,8 @@ export function isTerminalSseEvent(event: string): boolean {
       }
       // OpenAI Chat Completions 的最终数据帧已经携带 finish_reason。
       // 部分兼容网关随后直接关闭连接，不再补发 `data: [DONE]`。
-      if (typeof parsed.finish_reason === 'string' && parsed.finish_reason.trim()) return true
-      if (parsed.choices?.some((choice) => (
+      if (acceptChatFinish && typeof parsed.finish_reason === 'string' && parsed.finish_reason.trim()) return true
+      if (acceptChatFinish && parsed.choices?.some((choice) => (
         typeof choice.finish_reason === 'string' && choice.finish_reason.trim().length > 0
       ))) return true
     } catch {
@@ -61,11 +61,11 @@ export function isTerminalSseEvent(event: string): boolean {
   return false
 }
 
-export function takeSseEventsThroughTerminal(events: string[]): {
+export function takeSseEventsThroughTerminal(events: string[], acceptChatFinish = true): {
   events: string[]
   terminalSeen: boolean
 } {
-  const terminalIndex = events.findIndex(isTerminalSseEvent)
+  const terminalIndex = events.findIndex((event) => isTerminalSseEvent(event, acceptChatFinish))
   return terminalIndex < 0
     ? { events, terminalSeen: false }
     : { events: events.slice(0, terminalIndex + 1), terminalSeen: true }
@@ -81,13 +81,23 @@ export class AiStreamProtocolError extends Error {
 export function createTerminalAwareSseStream(
   source: ReadableStream<Uint8Array>,
   idleTimeoutMs = 0,
-  transformEvent: (event: string) => string = (event) => event
+  transformEvent: (event: string) => string = (event) => event,
+  waitForChatUsage = false
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ''
   let settled = false
+  let chatFinishSeen = false
+  let usageWait: ReturnType<typeof setTimeout> | undefined
+
+  function close(controller: ReadableStreamDefaultController<Uint8Array>): void {
+    settled = true
+    clearTimeout(usageWait)
+    controller.close()
+    void reader.cancel('terminal SSE event received').catch(() => {})
+  }
 
   return new ReadableStream({
     async pull(controller) {
@@ -117,15 +127,17 @@ export function createTerminalAwareSseStream(
             remainder = ''
           }
 
-          const batch = takeSseEventsThroughTerminal(completeEvents)
+          const batch = takeSseEventsThroughTerminal(completeEvents, !waitForChatUsage)
           const output = batch.events.map(transformEvent).join('')
           if (output) controller.enqueue(encoder.encode(output))
 
-          if (batch.terminalSeen) {
-            settled = true
-            buffer = ''
-            controller.close()
-            void reader.cancel('terminal SSE event received').catch(() => {})
+          if (waitForChatUsage && !chatFinishSeen && !batch.terminalSeen && batch.events.some((event) => isTerminalSseEvent(event))) {
+            chatFinishSeen = true
+            // Some compatible gateways send usage after finish_reason and never close the connection.
+            usageWait = setTimeout(() => close(controller), 350)
+          }
+          if (batch.terminalSeen || (done && chatFinishSeen)) {
+            close(controller)
             return
           }
 
@@ -137,6 +149,10 @@ export function createTerminalAwareSseStream(
         }
       } catch (error) {
         if (settled) return
+        if (chatFinishSeen) {
+          close(controller)
+          return
+        }
         settled = true
         void reader.cancel(error).catch(() => {})
         controller.error(error)
@@ -144,6 +160,7 @@ export function createTerminalAwareSseStream(
     },
     cancel(reason) {
       settled = true
+      clearTimeout(usageWait)
       return reader.cancel(reason).catch(() => {})
     }
   })
@@ -223,7 +240,8 @@ export async function fetchWithResponseStartTimeout(
 export function createProviderTransportFetch(
   requestFetch: typeof fetch,
   idleTimeoutMs = 0,
-  responseStartTimeoutMs = 0
+  responseStartTimeoutMs = 0,
+  waitForChatUsage = false
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const response = responseStartTimeoutMs > 0
@@ -234,7 +252,7 @@ export function createProviderTransportFetch(
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream')) return response
 
-    return new Response(createTerminalAwareSseStream(response.body, idleTimeoutMs), {
+    return new Response(createTerminalAwareSseStream(response.body, idleTimeoutMs, undefined, waitForChatUsage), {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers

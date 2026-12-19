@@ -27,6 +27,7 @@ registerHooks({
   }
 })
 const { applyChapterEdit, computeChapterEdit } = await import('./chapter-data-access.ts')
+const { createChapterTools } = await import('./chapter-tools.ts')
 const { createCommitter } = await import('../../runtime-v2/committer.ts')
 const prepare = (sql) => db.prepare?.(sql) ?? db.prepareSync(sql)
 
@@ -80,6 +81,36 @@ function seedChapter(projectId, chapterId, content) {
 function readChapterContent(chapterId) {
   return prepare('SELECT content FROM chapters WHERE id = ?').get(chapterId).content
 }
+
+test('一批搜索跨模块排序并返回正文深处的命中，避免其他项目和摘要干扰', async () => {
+  db.exec('CREATE TABLE worldview_entries (id TEXT, project_id TEXT, title TEXT, content TEXT)')
+  const insertWorldview = prepare('INSERT INTO worldview_entries VALUES (?, ?, ?, ?)')
+  insertWorldview.run('minor', 'search-project', '守门规程', '修习寒霜诀者须登记。')
+  insertWorldview.run('foreign', 'different-project', '寒霜诀', '不属于当前项目的保密正文')
+  const rule = '门规第七条：月蚀之夜禁止施展寒霜诀。'
+  seedChapter('search-project', 'search-chapter', '序章。'.repeat(1000) + rule + '月蚀结束后恢复。')
+  prepare('UPDATE chapters SET title = ? WHERE id = ?').run('寒霜诀', 'search-chapter')
+
+  const search = createChapterTools({ currentChapterId: '' }).find((tool) => tool.definition.name === 'search_project')
+  const ctx = { projectId: 'search-project' }
+  const scope = ['worldview', 'chapters']
+  const ranked = await search.handler({ query: '寒霜诀', scope, max_results: 1 }, ctx)
+  assert.match(ranked.content, /entity_id: search-chapter/)
+  assert.doesNotMatch(ranked.content, /entity_id: minor|保密正文/)
+
+  const batch = await search.handler({ queries: ['守门规程', '月蚀之夜', '守门规程'], scope }, ctx)
+  assert.match(batch.content, /Found 2 result\(s\)/)
+  assert.match(batch.content, /entity_id: minor/)
+  assert.ok(batch.content.includes(rule))
+  assert.ok(batch.content.length < 2000)
+  assert.match(batch.contextExcerpt, /entity_id: search-chapter/)
+  assert.ok(batch.contextExcerpt.includes(rule))
+  assert.ok(batch.contextExcerpt.length < batch.content.length)
+
+  const partial = await search.handler({ queries: ['守门规程', '月蚀之夜'], scope, output_limit: 100 }, ctx)
+  assert.match(partial.content, /Next output_offset: 100/)
+  assert.equal(partial.contextExcerpt, undefined)
+})
 
 function countVersions(chapterId) {
   return prepare('SELECT COUNT(*) AS value FROM chapter_versions WHERE chapter_id = ?')

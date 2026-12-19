@@ -224,7 +224,7 @@ export async function runCodexToolAgent(
     content: string
     isError: boolean
   }> = []
-  const seenResults = new Map<string, { content: string; isError: boolean }>()
+  const seenResults = new Map<string, string>()
   let usage: AiRunUsage | undefined
 
   for (let step = 1; step <= params.maxSteps; step += 1) {
@@ -283,15 +283,14 @@ export async function runCodexToolAgent(
       const startedAt = Date.now()
       params.handlers.onToolUseStart(toolUseId, call.name, call.arguments)
 
-      const fingerprint = `${call.name}:${stableStringify(call.arguments)}`
-      const cached = seenResults.get(fingerprint)
+      const tool = toolsByName.get(call.name)
+      const fingerprint = tool && tool.reuseResult !== false ? `${call.name}:${stableStringify(call.arguments)}` : undefined
+      const cached = fingerprint === undefined ? undefined : seenResults.get(fingerprint)
       let content = ''
       let isError = false
-      if (cached) {
-        content = `（相同工具和参数已执行过，未重复写入。）\n${cached.content}`
-        isError = cached.isError
+      if (cached !== undefined) {
+        content = `（相同工具和参数已执行过，本次沿用之前的结果。）\n${cached}`
       } else {
-        const tool = toolsByName.get(call.name)
         if (!tool) {
           content = `未知宿主工具：${call.name}。请只使用可用工具目录中的名称。`
           isError = true
@@ -305,7 +304,7 @@ export async function runCodexToolAgent(
             isError = true
           }
         }
-        seenResults.set(fingerprint, { content, isError })
+        if (!isError && fingerprint !== undefined) seenResults.set(fingerprint, content)
       }
 
       const durationMs = Date.now() - startedAt

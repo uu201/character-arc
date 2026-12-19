@@ -170,7 +170,8 @@ function emitTurnRunLog(params: {
       id: randomUUID(),
       ...meta,
       toolCalls: params.result.toolCalls,
-      agentIterations: params.result.agentIterations
+      agentIterations: params.result.agentIterations,
+      modelRequests: params.result.modelRequests
     }
   })
 }

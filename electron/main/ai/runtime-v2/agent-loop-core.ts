@@ -35,6 +35,7 @@ import type {
   ToolCallTrace
 } from '../shared-types'
 import type { Tool } from '../agent/tools/types'
+import type { AiModelRequestTrace } from '@shared/ai-model-request'
 import type { RunAgentParams, RunAgentResult } from '../agent/run-agent'
 import type { ConversationManager } from './conversation-manager'
 import type { StagedChangesStore } from './staged-changes-store'
@@ -85,6 +86,7 @@ export interface AgentLoopRunResult {
   usage?: AiRunUsage
   toolCalls: ToolCallTrace[]
   agentIterations: number
+  modelRequests?: AiModelRequestTrace[]
   error?: string
   waitingForUser?: boolean
   taskCheckpoint?: AssistantTaskCheckpoint
@@ -373,6 +375,7 @@ export class AgentLoopCore {
     let finalText = ''
     let usage: AiRunUsage | undefined
     let agentIterations = 0
+    const modelRequests: AiModelRequestTrace[] = []
     const toolCalls: ToolCallTrace[] = []
     let status: TurnStatus = 'done'
     let errorMessage: string | undefined
@@ -394,6 +397,7 @@ export class AgentLoopCore {
         },
         handlers: stream.handlers,
         maxTokens: options.maxOutputTokens,
+        onModelRequest: (trace) => { modelRequests.push(trace) },
         maxSteps: options.maxSteps ?? options.surface.maxSteps,
         shouldStop: () => Boolean(pendingQuestion)
       }
@@ -429,6 +433,7 @@ export class AgentLoopCore {
         const recovery = await this.runAgentImpl({
           ...params,
           maxSteps: remainingSteps,
+          requestPhase: 'staging-recovery',
           systemPrompt: `${params.systemPrompt}\n\n${recoveryInstruction}`,
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
@@ -532,6 +537,7 @@ export class AgentLoopCore {
       usage,
       toolCalls,
       agentIterations,
+      modelRequests: modelRequests.length ? modelRequests : undefined,
       error: errorMessage,
       waitingForUser: Boolean(pendingQuestion),
       taskCheckpoint: task.snapshot().steps.length > 0 ? task.snapshot() : undefined

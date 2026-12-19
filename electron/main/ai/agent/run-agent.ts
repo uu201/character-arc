@@ -1,15 +1,18 @@
 import { streamText, stepCountIs, dynamicTool, jsonSchema } from 'ai'
-import type { ModelMessage } from 'ai'
+import type { LanguageModelUsage, ModelMessage } from 'ai'
 import type { TurnImageAttachment } from '@shared/assistant-runtime'
+import type { AiModelRequestTrace } from '@shared/ai-model-request'
 import { buildSystemPrompt, createModel } from '../provider'
 import type { AiRunUsage, AppSettings, AiAgentStreamHandlers, ToolCallTrace } from '../shared-types'
-import type { Tool, ToolContext } from './tools/types'
+import type { Tool, ToolContext, ToolHandlerResult } from './tools/types'
 import { stripReasoningMarkup } from '../reasoning'
 import { isAiStreamIdleTimeoutError } from '../sse'
 import { isAiConnectionInterruptedError } from '../error-message'
 import { resolveSamplingOptions } from '../request-options'
 import { isCodexCliProvider } from '@shared/ai-provider-catalog'
 import { runCodexToolAgent } from './codex-tool-bridge'
+import { compactProjectToolResults } from './tool-result-context'
+import { createModelRequestTrace } from './model-request-trace'
 
 export type RunAgentParams = {
   settings: AppSettings
@@ -22,6 +25,8 @@ export type RunAgentParams = {
   maxTokens?: number
   maxSteps?: number
   disableTools?: boolean
+  requestPhase?: 'staging-recovery'
+  onModelRequest?: (trace: AiModelRequestTrace) => void
   /** 宿主因用户决策暂停后，不再进入下一步或自动收尾。 */
   shouldStop?: () => boolean
 }
@@ -123,10 +128,17 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
   const toolCalls: ToolCallTrace[] = []
   const toolStartTimes = new Map<string, number>()
   let stepCount = 0
+  const requestTrace = params.onModelRequest && createModelRequestTrace(
+    params.settings.proxyUrl,
+    params.ctx.signal,
+    () => ({ phase: params.requestPhase ?? (stepCount === 0 ? 'initial' : 'tool-continuation'), step: stepCount + 1 }),
+    params.onModelRequest
+  )
 
   // 记录已执行过的「工具+参数」指纹及其结果，命中重复时直接回灌旧结果，
   // 避免模型反复读同一份数据空烧步数。
-  const seenToolResults = new Map<string, Promise<string>>()
+  const seenToolResults = new Map<string, Promise<ToolHandlerResult>>()
+  const toolContextExcerpts = new Map<string, string>()
   const toolObservations: Array<{ tool: string; args: Record<string, unknown>; content: string }> = []
 
   const sdkTools: Record<string, ReturnType<typeof dynamicTool>> = {}
@@ -134,12 +146,14 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
     sdkTools[t.definition.name] = dynamicTool({
       description: t.definition.description,
       inputSchema: jsonSchema(t.definition.inputSchema as Parameters<typeof jsonSchema>[0]),
-      execute: async (input) => {
+      execute: async (input, { toolCallId }) => {
         const args = (input as Record<string, unknown>) ?? {}
-        const fingerprint = `${t.definition.name}:${stableStringify(args)}`
-        const cached = seenToolResults.get(fingerprint)
+        const fingerprint = t.reuseResult === false ? undefined : `${t.definition.name}:${stableStringify(args)}`
+        const cached = fingerprint === undefined ? undefined : seenToolResults.get(fingerprint)
         if (cached !== undefined) {
-          return `（此调用「${t.definition.name}」已用相同参数执行过，结果见上文，无需重复调用。请基于已有结果继续。）\n\n${await cached}`
+          const result = await cached
+          if (result.contextExcerpt) toolContextExcerpts.set(toolCallId, result.contextExcerpt)
+          return `（此调用「${t.definition.name}」已用相同参数执行过，结果见上文，无需重复调用。请基于已有结果继续。）\n\n${result.content}`
         }
         // 在执行结束前缓存 Promise，同轮并发的重复调用也只执行一次。
         const execution = (async () => {
@@ -150,14 +164,16 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
             throw new Error(result.content)
           }
           toolObservations.push({ tool: t.definition.name, args, content: result.content })
-          return result.content
+          return result
         })()
-        seenToolResults.set(fingerprint, execution)
+        if (fingerprint !== undefined) seenToolResults.set(fingerprint, execution)
         try {
-          return await execution
+          const result = await execution
+          if (result.contextExcerpt) toolContextExcerpts.set(toolCallId, result.contextExcerpt)
+          return result.content
         } catch (error) {
           // 失败不是有效证据，允许模型修正参数或再次尝试。
-          seenToolResults.delete(fingerprint)
+          if (fingerprint !== undefined) seenToolResults.delete(fingerprint)
           throw error
         }
       }
@@ -188,7 +204,8 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
       ...(errored ? { error: content.slice(0, 240) } : {})
     })
   }
-  const onStepFinish = (): void => {
+  const onStepFinish = ({ usage, finishReason }: { usage: LanguageModelUsage; finishReason: string }): void => {
+    requestTrace?.finish(usage, finishReason)
     stepCount++
     stepReasoning = ''
     repetitionWarningSent = false
@@ -206,11 +223,16 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
     onReasoningDelta: (delta: string) => void,
     captureError: (error: unknown) => void
   ) => streamText({
-    model: createModel(params.settings),
+    model: createModel(params.settings, { requestFetch: requestTrace?.fetch, includeChatUsage: Boolean(requestTrace) }),
     system: buildSystemPrompt(params.settings, params.systemPrompt),
     prompt: buildUserPrompt(params.userPrompt, params.imageAttachments),
     ...resolveSamplingOptions(params.settings),
-    ...(params.disableTools ? {} : { tools: sdkTools, stopWhen: [stepCountIs(maxSteps), () => Boolean(params.shouldStop?.())] }),
+    maxOutputTokens: params.maxTokens,
+    ...(params.disableTools ? {} : {
+      tools: sdkTools,
+      stopWhen: [stepCountIs(maxSteps), () => Boolean(params.shouldStop?.())],
+      prepareStep: ({ messages }) => ({ messages: compactProjectToolResults(messages, toolContextExcerpts) })
+    }),
     abortSignal: params.ctx.signal,
     onError: ({ error }) => captureError(error),
     experimental_onToolCallStart: onToolCallStart,
@@ -271,6 +293,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
       result = currentResult
       break
     } catch (error) {
+      requestTrace?.finish()
       const canRetry = attempt === 0
         && (isAiStreamIdleTimeoutError(error) || isAiConnectionInterruptedError(error))
         && !params.ctx.signal.aborted
@@ -285,6 +308,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
   if (!result) {
     throw new Error('AI 流式请求重试后仍未返回结果。')
   }
+  requestTrace?.finish()
 
   // 若流式事件没拿到正文、但 SDK 在响应结束后汇总出了 text，回灌最终结果。
   if (!fullText) {
@@ -354,19 +378,13 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
 }
 
 /** 把 SDK 的 LanguageModelUsage 映射为内部 AiRunUsage。 */
-function toUsage(totalUsage: {
-  inputTokens?: number
-  outputTokens?: number
-  totalTokens?: number
-  reasoningTokens?: number
-  cachedInputTokens?: number
-}): AiRunUsage {
+function toUsage(totalUsage: LanguageModelUsage): AiRunUsage {
   return {
     promptTokens: Number.isFinite(totalUsage.inputTokens) ? totalUsage.inputTokens : undefined,
     completionTokens: Number.isFinite(totalUsage.outputTokens) ? totalUsage.outputTokens : undefined,
     totalTokens: Number.isFinite(totalUsage.totalTokens) ? totalUsage.totalTokens : undefined,
     reasoningTokens: Number.isFinite(totalUsage.reasoningTokens) ? totalUsage.reasoningTokens : undefined,
-    cachedInputTokens: Number.isFinite(totalUsage.cachedInputTokens) ? totalUsage.cachedInputTokens : undefined
+    cachedInputTokens: totalUsage.inputTokenDetails.cacheReadTokens ?? totalUsage.cachedInputTokens
   }
 }
 
@@ -389,8 +407,15 @@ async function synthesizeFinalAnswer(
       ].join('\n')).join('\n\n')
     : '工具已执行，但没有返回可用结果。'
 
+  const requestTrace = params.onModelRequest && createModelRequestTrace(
+    params.settings.proxyUrl,
+    params.ctx.signal,
+    () => ({ phase: 'final-synthesis', step: 1 }),
+    params.onModelRequest
+  )
+
   const result = streamText({
-    model: createModel(params.settings),
+    model: createModel(params.settings, { requestFetch: requestTrace?.fetch, includeChatUsage: Boolean(requestTrace) }),
     system: buildSystemPrompt(params.settings, params.systemPrompt),
     prompt: buildUserPrompt([
       params.userPrompt,
@@ -399,19 +424,25 @@ async function synthesizeFinalAnswer(
       '请不要调用任何工具，直接给出完整的最终答案，并严格满足任务要求的输出格式。'
     ].join('\n\n'), params.imageAttachments),
     ...resolveSamplingOptions(params.settings),
-    abortSignal: params.ctx.signal
+    maxOutputTokens: params.maxTokens,
+    abortSignal: params.ctx.signal,
+    onStepFinish: ({ usage, finishReason }) => requestTrace?.finish(usage, finishReason)
   })
 
   let text = ''
-  for await (const part of result.fullStream) {
-    if (part.type === 'reasoning-delta') {
-      params.handlers.onReasoningDelta?.(part.text)
-    } else if (part.type === 'text-delta') {
-      text += part.text
-      onDelta(part.text)
-    } else if (part.type === 'error') {
-      throw part.error
+  try {
+    for await (const part of result.fullStream) {
+      if (part.type === 'reasoning-delta') {
+        params.handlers.onReasoningDelta?.(part.text)
+      } else if (part.type === 'text-delta') {
+        text += part.text
+        onDelta(part.text)
+      } else if (part.type === 'error') {
+        throw part.error
+      }
     }
+  } finally {
+    requestTrace?.finish()
   }
 
   // 流式事件缺失时，从 SDK 汇总的最终 text 兜底。

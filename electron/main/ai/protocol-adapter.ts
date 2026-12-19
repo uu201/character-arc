@@ -12,6 +12,7 @@ export interface ProtocolModelOptions {
   apiKey: string
   baseUrl?: string
   fetch: typeof globalThis.fetch
+  includeChatUsage?: boolean
 }
 
 /**
@@ -41,7 +42,8 @@ export function createProtocolModel(options: ProtocolModelOptions): LanguageMode
     name: options.providerName,
     apiKey: options.apiKey || undefined,
     baseURL: options.baseUrl || 'https://api.openai.com/v1',
-    fetch: options.fetch
+    fetch: options.fetch,
+    includeUsage: options.includeChatUsage
   })
   return compatible.chatModel(options.model)
 }

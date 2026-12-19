@@ -23,22 +23,50 @@ export function providerSupportsNativeStructuredOutput(settings: AppSettings): b
   return isOfficialOpenAIProvider(settings)
 }
 
+function withOptionalChatUsage(requestFetch: typeof fetch): typeof fetch {
+  let supported = true
+  return async (input, init) => {
+    const withoutUsage = (): Promise<Response> => {
+      const body = JSON.parse(init?.body as string) as Record<string, unknown>
+      delete body.stream_options
+      const headers = new Headers(init?.headers)
+      headers.delete('content-length')
+      return requestFetch(input, { ...init, headers, body: JSON.stringify(body) })
+    }
+    if (typeof init?.body !== 'string' || !init.body.includes('"stream_options"')) return requestFetch(input, init)
+    if (!supported) return withoutUsage()
+
+    const response = await requestFetch(input, init)
+    if (response.status !== 400 && response.status !== 422) return response
+    const detail = await response.clone().text().catch(() => '')
+    if (!/stream_options/i.test(detail) || !/not supported|unsupported|unknown|unrecognized|unexpected|extra inputs|not allowed/i.test(detail)) {
+      return response
+    }
+    supported = false
+    void response.body?.cancel().catch(() => {})
+    return withoutUsage()
+  }
+}
+
 export function createModel(
   settings: AppSettings,
-  options?: { requestFetch?: typeof fetch }
+  options?: { requestFetch?: typeof fetch; includeChatUsage?: boolean }
 ): LanguageModel {
   if (isCodexCliProvider(settings.provider)) {
     throw new Error('Codex CLI 由本机子进程传输层调用，不能创建 HTTP 模型。')
   }
   const requestFetch = options?.requestFetch ?? createProxyFetch(settings.proxyUrl)
-  const customFetch = createProviderTransportFetch(requestFetch)
+  const protocol = resolveAiProviderProtocol(settings.provider, settings.model, settings.apiProtocol)
+  const includeChatUsage = protocol === 'openai-chat' && options?.includeChatUsage === true
+  const customFetch = createProviderTransportFetch(includeChatUsage ? withOptionalChatUsage(requestFetch) : requestFetch, 0, 0, includeChatUsage)
   return createProtocolModel({
-    protocol: resolveAiProviderProtocol(settings.provider, settings.model, settings.apiProtocol),
+    protocol,
     providerName: settings.provider === 'ollama' ? 'ollama' : settings.provider,
     model: settings.model,
     apiKey: settings.apiKey.trim(),
     baseUrl: settings.baseUrl || undefined,
-    fetch: customFetch
+    fetch: customFetch,
+    includeChatUsage
   })
 }
 

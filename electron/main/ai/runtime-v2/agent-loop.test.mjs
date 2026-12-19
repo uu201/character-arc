@@ -807,7 +807,7 @@ test('读取与搜索预算用尽后仍可暂存已确认的修改', async () =>
   assert.equal(ledger.snapshot().stageCalls, 12)
 })
 
-test('搜索保留明确请求的结果数量，避免被固定压到三条后反复请求', async () => {
+test('搜索上限由搜索工具决定，运行时不套用读取列表的默认条数', async () => {
   const surface = { id: 'global-page', scope: 'project', autoCommit: false, maxSteps: 8 }
   const plan = createRuntimePlan({ surface, request: { surface, userMessage: '查找相关设定' } })
   const received = []
@@ -818,7 +818,7 @@ test('搜索保留明确请求的结果数量，避免被固定压到三条后�
   await tool.handler({ query: '主角', max_results: 12 }, {})
   await tool.handler({ query: '主角' }, {})
   assert.equal(received[0].max_results, 12)
-  assert.equal(received[1].max_results, plan.defaultReadLimit)
+  assert.equal(received[1].max_results, undefined)
 })
 
 test('项目级全局助手允许完整读取章节正文', async () => {

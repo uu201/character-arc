@@ -19,6 +19,17 @@ export type ChapterToolCallbacks = {
   onEditProposed?: (chapterId: string, proposalId: string, editType: string, preview: string, oldContent: string, newContent: string) => void
 }
 
+function searchContextQuote(text: string, queries: string[]): string {
+  const limit = 240
+  if (text.length <= limit) return text
+  const lower = text.toLowerCase()
+  const hits = queries.map((query) => lower.indexOf(query)).filter((index) => index >= 0)
+  const hit = hits.length ? Math.min(...hits) : 0
+  const start = Math.min(text.length - limit, Math.max(0, hit - 70))
+  const end = start + limit
+  return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '')
+}
+
 export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
   const { currentChapterId, useDiffReview, originalUserPrompt = '', blockVagueChapterEdit, onEditApplied, onEditProposed } = callbacks
   const virtualContent = new Map<string, string>()
@@ -266,13 +277,20 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
   const searchProject: Tool = {
     definition: {
       name: 'search_project',
-      description: 'Search project data and return hits with entity_type and entity_id so the agent can follow up with read_project_data.',
+      description: 'Search project data across modules. Use queries for multiple related names or terms in one call, or query for one term. Returns ranked evidence excerpts around matches, with entity_type and entity_id for targeted reads if needed.',
       inputSchema: {
         type: 'object',
         properties: {
           query: {
             type: 'string',
-            description: 'Search query.'
+            description: 'One search term or exact phrase.'
+          },
+          queries: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 8,
+            description: 'Up to eight distinct names, aliases or short search terms. Each term is matched independently.'
           },
           scope: {
             type: 'array',
@@ -300,42 +318,46 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
           },
           max_results: {
             type: 'integer',
-            description: 'Maximum number of results. Defaults to 10.'
+            description: 'Maximum number of results across all terms. Defaults to 10, capped at 20.'
           },
           output_offset: {
             type: 'integer',
-            description: 'Optional zero-based character offset for continuing a long search result. When a result includes Next output_offset, pass that value here with the same query.'
+            description: 'Optional zero-based character offset for continuing a long search result. Reuse the same search parameters with Next output_offset.'
           },
           output_limit: {
             type: 'integer',
             description: 'Optional character window size for search output. Defaults to 12000 and is capped at 30000.'
           }
-        },
-        required: ['query']
+        }
       }
     },
     handler: async (input, ctx) => {
-      const query = String(input.query || '').trim()
-      if (!query) {
-        return { content: 'query cannot be empty.', isError: true }
+      const queries = [...new Set([
+        input.query,
+        ...(Array.isArray(input.queries) ? input.queries.slice(0, 8) : [])
+      ].filter((term): term is string => typeof term === 'string')
+        .map((term) => term.trim().toLowerCase()).filter(Boolean))].slice(0, 8)
+      if (!queries.length) {
+        return { content: 'Provide query or at least one search term in queries.', isError: true }
       }
 
       const scope = Array.isArray(input.scope) ? input.scope.map(String) : undefined
-      const maxResults = typeof input.max_results === 'number' ? input.max_results : 10
+      const maxResults = typeof input.max_results === 'number' && Number.isFinite(input.max_results)
+        ? Math.max(1, Math.min(20, Math.floor(input.max_results)))
+        : 10
 
-      const results = await searchProjectData(ctx.projectId, query, scope, maxResults)
+      const results = await searchProjectData(ctx.projectId, queries, scope, maxResults)
       if (results.length === 0) {
-        return { content: `No project data matched "${query}".` }
+        return { content: `No project data matched ${queries.map((term) => JSON.stringify(term)).join(', ')}.` }
       }
 
-      const formatted = results
-        .map((result, index) => [
-          `${index + 1}. [${result.type}] ${result.title}`,
-          `entity_type: ${result.entityType}`,
-          `entity_id: ${result.entityId}`,
-          `snippet: ${result.content}`
-        ].join('\n'))
-        .join('\n\n---\n\n')
+      const formatHit = (result: typeof results[number], index: number, snippet: string): string => [
+        `${index + 1}. [${result.type}] ${result.title}`,
+        `entity_type: ${result.entityType}`,
+        `entity_id: ${result.entityId}`,
+        `snippet: ${snippet}`
+      ].join('\n')
+      const formatted = results.map((result, index) => formatHit(result, index, result.content)).join('\n\n---\n\n')
 
       const output = `Found ${results.length} result(s).\n\n${formatted}`
       const window = sliceTextWindow(output, {
@@ -345,7 +367,11 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
         maxLimit: 30000
       })
       return {
-        content: `${formatTextWindowNote(window, 'Search output', 'output_offset')}\n${window.text}`
+        content: `${formatTextWindowNote(window, 'Search output', 'output_offset')}\n${window.text}`,
+        // A paged response can cut through a hit. Only project whole results already sent to the model.
+        contextExcerpt: window.offset === 0 && !window.truncated
+          ? results.map((result, index) => formatHit(result, index, searchContextQuote(result.content, queries))).join('\n\n')
+          : undefined
       }
     }
   }

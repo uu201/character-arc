@@ -72,9 +72,10 @@ export class TaskCheckpoint {
 
   tool(): Tool {
     return {
+      reuseResult: false,
       definition: {
         name: 'task_plan',
-        description: '批量修改多个对象时，在执行前登记完整目标清单；已有 ID 时用 entity_id，新增对象用 entity_title。后续调用只能补充目标，不能删除或替换已登记目标。系统按真实暂存记录核验进度，不接受自报完成。纯讨论、单项修改无需调用。',
+        description: '批量修改多个对象时，在执行前登记完整目标清单；已有 ID 时用 entity_id，新增对象用 entity_title。原样提交已登记目标可查看最新进度，也可补充新目标。不能删除或替换已登记目标。系统按真实暂存记录核验进度，不接受自报完成。纯讨论、单项修改无需调用。',
         inputSchema: {
           type: 'object', required: ['steps'], properties: {
             steps: { type: 'array', minItems: 1, items: {
