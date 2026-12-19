@@ -109,10 +109,11 @@ function coerceLightweightArgs(
 ): Record<string, unknown> {
   const next = { ...args }
   if (toolName === 'read_project_data') {
-    const hasPreciseTarget = Boolean(String(next.entity_id ?? '').trim() || String(next.doc_key ?? '').trim())
     const entityType = String(next.entity_type ?? '').trim()
-    const isTargetedChapterRead = hasPreciseTarget && entityType === 'chapters'
-    if (!isTargetedChapterRead && (!hasPreciseTarget || !plan.allowFullProjectModuleRead)) {
+    const hasPreciseTarget = Boolean(String(next.entity_id ?? '').trim() || String(next.doc_key ?? '').trim()
+      || (entityType === 'worldview' && typeof next.entity_title === 'string' && next.entity_title.trim()))
+    const isTargetedRead = hasPreciseTarget && (entityType === 'chapters' || entityType === 'worldview')
+    if (!isTargetedRead && (!hasPreciseTarget || !plan.allowFullProjectModuleRead)) {
       if (next.summary_only !== false || !hasPreciseTarget) next.summary_only = true
       if (typeof next.limit !== 'number' && entityType !== 'outline') next.limit = plan.defaultReadLimit
     }

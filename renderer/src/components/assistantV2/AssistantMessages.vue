@@ -258,6 +258,7 @@ function describeToolAction(t: AssistantToolCallView): string {
     case 'read_project_data': {
       const dataLabel = projectDataLabel(a.entity_type)
       if (a.doc_key) return `读取${dataLabel}：${workflowDocumentLabel(a.doc_key)}`
+      if (a.entity_type === 'worldview') return describeWorldviewRead(t)
       if (a.entity_id) return `精读${dataLabel}中的指定条目`
       if (a.summary_only === true) return `读取${dataLabel}摘要`
       return `读取${dataLabel}`
@@ -301,6 +302,14 @@ function short(v: unknown, max = 40): string {
   return s.length > max ? s.slice(0, max) + '…' : s
 }
 
+function describeWorldviewRead(t: AssistantToolCallView): string {
+  const title = short(t.args.entity_title)
+  const target = title ? `【${title}】` : '指定世界观条目'
+  if (t.args.summary_only === true || (!t.args.entity_id && !title)) return '查看世界观摘要预览'
+  if (Number(t.args.content_offset) > 0) return `续读${target}`
+  return t.args.read_full === true ? `通读${target}` : `精读${target}`
+}
+
 function knowledgeDocumentId(t: AssistantToolCallView): string | undefined {
   if (t.toolName !== 'knowledge_save_document' || !t.resultPreview) return undefined
   const match = String(t.resultPreview).match(/ID:\s*([A-Za-z0-9_-]+)/)
@@ -323,6 +332,7 @@ function evidenceLabel(t: AssistantToolCallView): string {
   if (t.toolName === 'read_project_data') {
     const dataLabel = projectDataLabel(t.args.entity_type ?? '项目索引')
     if (t.args.doc_key) return `读取资料：${dataLabel} · ${workflowDocumentLabel(t.args.doc_key)}`
+    if (t.args.entity_type === 'worldview') return describeWorldviewRead(t)
     if (t.args.entity_id) return `精读资料：${dataLabel}中的指定条目`
     if (t.args.summary_only === true) return `读取资料：${dataLabel}摘要`
     return `读取资料：${dataLabel}`
@@ -339,6 +349,11 @@ function toolStatusText(t: AssistantToolCallView, status: AssistantMessageView['
     return status === 'streaming' ? '进行中' : '未完成'
   }
   if (t.status === 'error') return '失败'
+  if (t.toolName === 'read_project_data' && t.args.entity_type === 'worldview') {
+    const firstLine = t.resultPreview?.split('\n', 1)[0]
+    const progress = firstLine?.match(/^世界观读取进度｜(.+)$/)?.[1]
+    if (progress) return progress
+  }
   return '完成'
 }
 

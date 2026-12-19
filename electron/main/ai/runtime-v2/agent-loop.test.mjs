@@ -882,6 +882,26 @@ test('项目级全局助手对目标章节的 read_project_data 不强制降级�
   assert.equal(receivedArgs.summary_only, undefined)
 })
 
+test('点名或按 ID 读取世界观保留正文模式，列表仍使用摘要预览', async () => {
+  const surface = { id: 'global-page', scope: 'project', autoCommit: false, maxSteps: 8 }
+  const plan = createRuntimePlan({ surface, request: { surface, userMessage: '通读月蚀门规' } })
+  const calls = []
+  const [tool] = wrapToolsWithRuntimeBudget([{
+    definition: { name: 'read_project_data' },
+    handler: async (input) => { calls.push(input); return { content: 'ok' } }
+  }], plan, createEvidenceLedger())
+
+  await tool.handler({ entity_type: 'worldview', entity_title: '月蚀门规', read_full: true }, {})
+  await tool.handler({ entity_type: 'worldview', entity_id: 'moon-rule', content_offset: 15000 }, {})
+  await tool.handler({ entity_type: 'worldview' }, {})
+
+  assert.equal(calls[0].summary_only, undefined)
+  assert.equal(calls[0].read_full, true)
+  assert.equal(calls[1].summary_only, undefined)
+  assert.equal(calls[1].content_offset, 15000)
+  assert.equal(calls[2].summary_only, true)
+})
+
 test('模型没有最终可见文本时将 turn 标记为 error', async () => {
   const { loop, conversation, pushedEvents } = makeLoop(async () => ({
     finalText: '   ',

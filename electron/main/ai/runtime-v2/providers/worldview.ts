@@ -22,7 +22,7 @@ export function makeWorldviewProvider(
     id: 'worldview',
     priority: 60,
     truncationHint:
-      '世界观条目因预算受限省略。相关问题请调用 search_project(query=..., scope=["worldview"]) 或 read_project_data(entity_type="worldview")。',
+      '世界观摘要预览受当前预算限制。按标题或 ID 调用 read_project_data 精读正文；只有关键词时调用 search_project(scope=["worldview"])。',
     async build(request: ContextBuildRequest): Promise<ContextSlice | null> {
       const view = getProjectView(accessor.getSnapshot(), request.projectId)
       if (!view || view.workspace.worldviewEntries.length === 0) return null
@@ -38,7 +38,7 @@ export function makeWorldviewProvider(
         const content = entry.content.length > ENTRY_CONTENT_LIMIT
           ? `${entry.content.slice(0, ENTRY_CONTENT_LIMIT)}…`
           : entry.content
-        return `- **${entry.title}**（${entry.type}）：${content}`
+        return `- **${entry.title}**（${entry.type}，ID: ${entry.id}）：${content}`
       })
 
       if (remaining > 0) {
@@ -47,7 +47,7 @@ export function makeWorldviewProvider(
         )
       }
 
-      return makeSlice('worldview', 60, '世界观', lines.join('\n'))
+      return makeSlice('worldview', 60, '世界观（摘要预览）', lines.join('\n'))
     }
   }
 }

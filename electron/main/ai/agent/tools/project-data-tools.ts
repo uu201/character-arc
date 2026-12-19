@@ -1,5 +1,5 @@
 import { ensureWorkspaceDb } from '../../../workspace-store'
-import type { Tool, ToolHandlerResult } from './types'
+import type { Tool, ToolContext, ToolHandlerResult } from './types'
 import { formatTextWindowNote, sliceTextWindow } from './text-window'
 
 type WorkspaceDb = Awaited<ReturnType<typeof ensureWorkspaceDb>>
@@ -48,12 +48,14 @@ const ENTITY_TYPES: readonly EntityType[] = [
 ]
 
 const ENTITY_TYPE_SET = new Set<string>(ENTITY_TYPES)
+const WORLDVIEW_PAGE_SIZE = 15000
+const WORLDVIEW_FULL_READ_LIMIT = 60000
 
 export function createProjectDataTools(): Tool[] {
   const readProjectData: Tool = {
     definition: {
       name: 'read_project_data',
-      description: 'Read current project data by module. Omit entity_type to get a lightweight index first. Use available_deconstructions for the public deconstruction/reference-work library available to all projects. Supports targeted reads with entity_id, summary_only, limit, offset, content_offset, content_limit, and doc_key (for workflow_documents). Use the returned Next offset to page through a module without repeating the same call. Use Next content_offset to continue long entity content.',
+      description: 'Read current project data by module. Omit entity_type for an index. For worldview, use entity_id or an exact entity_title to read the entry directly. Use read_full when the user needs the entire worldview entry. Follow Next content_offset for remaining text and Next offset for remaining rows. Use available_deconstructions for the public reference-work library.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -65,6 +67,14 @@ export function createProjectDataTools(): Tool[] {
           entity_id: {
             type: 'string',
             description: 'Optional. Read a single entity by ID when supported.'
+          },
+          entity_title: {
+            type: 'string',
+            description: 'Worldview only. Read a single entry by exact title when its ID is unknown.'
+          },
+          read_full: {
+            type: 'boolean',
+            description: 'For a single worldview entry, automatically read pages from content_offset, up to 60000 chars per call. Only use when the whole entry is needed. If Next content_offset is returned, continue from there to finish. content_limit only applies to single-page reads.'
           },
           summary_only: {
             type: 'boolean',
@@ -101,6 +111,8 @@ export function createProjectDataTools(): Tool[] {
 
         const entityType = typeof input.entity_type === 'string' ? input.entity_type.trim() : ''
         const entityId = typeof input.entity_id === 'string' ? input.entity_id.trim() : ''
+        const entityTitle = typeof input.entity_title === 'string' ? input.entity_title.trim() : ''
+        const readFull = input.read_full === true
         const summaryOnly = input.summary_only === true
         const limit = typeof input.limit === 'number' && Number.isFinite(input.limit)
           ? Math.max(1, Math.min(Math.floor(input.limit), 20))
@@ -115,6 +127,14 @@ export function createProjectDataTools(): Tool[] {
           ? Math.max(1, Math.min(Math.floor(input.content_limit), 30000))
           : undefined
         const docKey = typeof input.doc_key === 'string' ? input.doc_key.trim() : ''
+
+        if (entityTitle && entityType !== 'worldview') return err('entity_title requires entity_type="worldview".')
+        if (readFull && (entityType !== 'worldview' || (!entityId && !entityTitle) || summaryOnly)) {
+          return err('read_full requires a single worldview entry and cannot be combined with summary_only.')
+        }
+        if (entityType === 'worldview' && (entityId || entityTitle)) {
+          return await readWorldviewEntry(ctx, { entityId, entityTitle, summaryOnly, readFull, contentOffset, contentLimit })
+        }
 
         if (!entityType) {
           return ok(await buildIndex(ctx.projectId))
@@ -141,6 +161,50 @@ export function createProjectDataTools(): Tool[] {
   }
 
   return [readProjectData]
+}
+
+async function readWorldviewEntry(ctx: ToolContext, options: {
+  entityId: string
+  entityTitle: string
+  summaryOnly: boolean
+  readFull: boolean
+  contentOffset: number
+  contentLimit?: number
+}): Promise<ToolHandlerResult> {
+  const db = await ensureWorkspaceDb()
+  const { entityId, entityTitle, summaryOnly, readFull, contentOffset, contentLimit } = options
+  const rows = (entityId
+    ? db.prepare('SELECT id, title, content FROM worldview_entries WHERE project_id = ? AND id = ?').all(ctx.projectId, entityId)
+    : db.prepare('SELECT id, title, content FROM worldview_entries WHERE project_id = ? AND title = ? LIMIT 2').all(ctx.projectId, entityTitle)
+  ) as { id: string; title: string; content: string }[]
+  if (rows.length > 1) return err('找到同名世界观条目，请用 search_project 定位并通过 entity_id 精读。')
+  const row = rows[0]
+  if (!row) return err('未找到指定世界观条目，可用 search_project 搜索相关标题或关键词。')
+
+  const heading = '## ' + row.title + '\nentity_id: ' + row.id
+  if (summaryOnly) return ok('世界观摘要预览\n' + heading + '\n\n' + truncateText(row.content, 400))
+
+  const total = row.content.length
+  if (!total) return ok('世界观条目暂无正文\n' + heading)
+  if (contentOffset >= total) return err('续读位置已到达或超过正文末尾，全文共 ' + total + ' 字符。')
+
+  const pages: string[] = []
+  const pageSize = readFull ? WORLDVIEW_PAGE_SIZE : contentLimit ?? WORLDVIEW_PAGE_SIZE
+  const end = Math.min(total, contentOffset + (readFull ? WORLDVIEW_FULL_READ_LIMIT : pageSize))
+  let offset = contentOffset
+  while (offset < end) {
+    ctx.signal?.throwIfAborted()
+    const page = sliceTextWindow(row.content, { offset, limit: Math.min(pageSize, end - offset) })
+    pages.push(page.text)
+    offset = page.end
+    if (offset < end) ctx.onProgress?.('世界观【' + row.title + '】已读至 ' + offset + ' / ' + total + ' 字符，正在续读')
+  }
+
+  const status = offset < total ? '可续读' : contentOffset === 0 ? '已读完全文' : '已读到末尾'
+  const progress = '世界观读取进度｜第 ' + (contentOffset + 1) + '–' + offset + ' / ' + total + ' 字符，' + status
+  ctx.onProgress?.(progress)
+  const continuation = offset < total ? '\nNext content_offset: ' + offset + '.' : ''
+  return ok(progress + continuation + '\n' + heading + '\n\n' + pages.join(''))
 }
 
 async function buildIndex(projectId: string): Promise<string> {
@@ -313,18 +377,13 @@ async function readEntities(projectId: string, options: ReadEntitiesOptions): Pr
 
   switch (type) {
     case 'worldview': {
-      if (entityId) {
-        const row = db.prepare('SELECT title, content FROM worldview_entries WHERE id = ? AND project_id = ?').get(entityId, projectId) as { title: string; content: string } | undefined
-        if (!row) return `Worldview entry not found: ${entityId}`
-        return summaryOnly ? `# ${row.title}\n\n${truncateText(row.content, 400)}` : `# ${row.title}\n\n${formatWindowedValue(row.content, options)}`
-      }
       const rows = db.prepare('SELECT id, title, content FROM worldview_entries WHERE project_id = ? ORDER BY sort_order').all(projectId) as { id: string; title: string; content: string }[]
       if (!rows.length) return 'No worldview entries.'
       const limitedRows = applyLimit(rows, limit, offset)
       const body = summaryOnly
         ? limitedRows.map((row) => `- [${row.id}] ${row.title}: ${truncateText(row.content, 140)}`).join('\n')
         : limitedRows.map((row) => `# ${row.title}\n\n${row.content}`).join('\n\n---\n\n')
-      return withLimitNote(body, rows.length, limit, offset)
+      return withLimitNote(summaryOnly ? '世界观摘要预览\n' + body : body, rows.length, limit, offset)
     }
     case 'characters': {
       if (entityId) {

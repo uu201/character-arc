@@ -393,7 +393,8 @@ export class AgentLoopCore {
         tools,
         ctx: {
           signal: options.signal,
-          projectId: options.session.projectId
+          projectId: options.session.projectId,
+          onProgress: (message) => stream.handlers.onAgentStatus(message, 0, options.maxSteps ?? options.surface.maxSteps)
         },
         handlers: stream.handlers,
         maxTokens: options.maxOutputTokens,

@@ -28,10 +28,13 @@ registerHooks({
 })
 const { applyChapterEdit, computeChapterEdit } = await import('./chapter-data-access.ts')
 const { createChapterTools } = await import('./chapter-tools.ts')
+const { createProjectDataTools } = await import('./project-data-tools.ts')
 const { createCommitter } = await import('../../runtime-v2/committer.ts')
 const prepare = (sql) => db.prepare?.(sql) ?? db.prepareSync(sql)
 
 db.exec(`
+  CREATE TABLE worldview_entries (id TEXT, project_id TEXT, title TEXT, content TEXT, sort_order INTEGER DEFAULT 0);
+
   CREATE TABLE chapters (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -83,8 +86,7 @@ function readChapterContent(chapterId) {
 }
 
 test('一批搜索跨模块排序并返回正文深处的命中，避免其他项目和摘要干扰', async () => {
-  db.exec('CREATE TABLE worldview_entries (id TEXT, project_id TEXT, title TEXT, content TEXT)')
-  const insertWorldview = prepare('INSERT INTO worldview_entries VALUES (?, ?, ?, ?)')
+  const insertWorldview = prepare('INSERT INTO worldview_entries (id, project_id, title, content) VALUES (?, ?, ?, ?)')
   insertWorldview.run('minor', 'search-project', '守门规程', '修习寒霜诀者须登记。')
   insertWorldview.run('foreign', 'different-project', '寒霜诀', '不属于当前项目的保密正文')
   const rule = '门规第七条：月蚀之夜禁止施展寒霜诀。'
@@ -110,6 +112,60 @@ test('一批搜索跨模块排序并返回正文深处的命中，避免其他�
   const partial = await search.handler({ queries: ['守门规程', '月蚀之夜'], scope, output_limit: 100 }, ctx)
   assert.match(partial.content, /Next output_offset: 100/)
   assert.equal(partial.contextExcerpt, undefined)
+})
+
+test('世界观可按准确标题直接精读，全文跨页拼接保留末尾原文和进度', async () => {
+  const insert = prepare('INSERT INTO worldview_entries (id, project_id, title, content) VALUES (?, ?, ?, ?)')
+  const title = '月蚀门规'
+  const rule = '月蚀之夜禁止施展寒霜诀。'
+  const tail = '末条：禁令于天亮后解除。'
+  const content = '序'.repeat(2000) + rule + '注'.repeat(32000) + tail
+  insert.run('moon-rule', 'read-worldview', title, content)
+  insert.run('foreign-moon-rule', 'foreign-worldview', title, '其他项目正文')
+  const [read] = createProjectDataTools()
+  const progress = []
+  const ctx = { projectId: 'read-worldview', signal: new AbortController().signal, onProgress: (message) => progress.push(message) }
+  const target = { entity_type: 'worldview', entity_title: title }
+
+  const first = await read.handler(target, ctx)
+  assert.ok(first.content.includes(rule))
+  assert.match(first.content, /entity_id: moon-rule/)
+  assert.match(first.content, /Next content_offset: 15000/)
+  assert.doesNotMatch(first.content, /其他项目正文|已读完全文/)
+  progress.length = 0
+
+  const full = await read.handler({ ...target, read_full: true }, ctx)
+  assert.equal(full.content.split('\n\n')[1], content)
+  assert.ok(full.content.endsWith(tail))
+  assert.match(full.content, /已读完全文/)
+  assert.doesNotMatch(full.content, /Next content_offset/)
+  assert.match(progress[0], /15000 .*正在续读/)
+  assert.match(progress[1], /30000 .*正在续读/)
+  assert.match(progress[2], /已读完全文/)
+
+  const summary = await read.handler({ entity_type: 'worldview', summary_only: true }, ctx)
+  assert.match(summary.content, /^世界观摘要预览/)
+  assert.ok(!summary.content.includes(rule))
+
+  insert.run('same-title', 'read-worldview', title, '不同条目正文')
+  assert.equal((await read.handler(target, ctx)).isError, true)
+  assert.match((await read.handler({ ...target, entity_id: 'moon-rule' }, ctx)).content, /entity_id: moon-rule/)
+})
+
+test('超长世界观达到单次上限时只报告已读范围，续读无遗漏', async () => {
+  const content = '甲'.repeat(59999) + '乙丙丁'
+  prepare('INSERT INTO worldview_entries (id, project_id, title, content) VALUES (?, ?, ?, ?)')
+    .run('long-rule', 'read-long-worldview', '长设定', content)
+  const [read] = createProjectDataTools()
+  const ctx = { projectId: 'read-long-worldview', signal: new AbortController().signal }
+  const target = { entity_type: 'worldview', entity_id: 'long-rule', read_full: true }
+  const first = await read.handler(target, ctx)
+  assert.match(first.content, /Next content_offset: 60000/)
+  assert.doesNotMatch(first.content, /已读完全文/)
+  const remainder = await read.handler({ ...target, content_offset: 60000 }, ctx)
+  assert.match(remainder.content, /第 60001–60002 \/ 60002 字符，已读到末尾/)
+  assert.doesNotMatch(remainder.content, /Next content_offset/)
+  assert.equal(first.content.split('\n\n')[1] + remainder.content.split('\n\n')[1], content)
 })
 
 function countVersions(chapterId) {

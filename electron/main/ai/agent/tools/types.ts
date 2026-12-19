@@ -13,6 +13,7 @@ export type ToolDefinition = {
 export type ToolContext = {
   signal: AbortSignal
   projectId: string
+  onProgress?: (message: string) => void
 }
 
 export type ToolHandlerResult = {
