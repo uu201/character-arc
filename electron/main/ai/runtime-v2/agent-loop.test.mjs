@@ -126,7 +126,7 @@ function makeOptions(signal) {
   return {
     session: { id: 'session-1', projectId: 'project-1' },
     surface: {
-      id: 'global-assistant',
+      id: 'global-page',
       scope: 'project',
       autoCommit: false,
       maxSteps: 8
@@ -138,6 +138,24 @@ function makeOptions(signal) {
     signal
   }
 }
+
+test('自动候选必须加载成功才能记录进度或请求用户选择', async () => {
+  const { loop, conversation } = makeLoop(async ({ tools, ctx }) => {
+    for (const name of ['skill_workflow', 'skill_ask_user']) {
+      const tool = tools.find((item) => item.definition.name === name)
+      await assert.rejects(tool.handler({ skill_id: 'novel-pacing', step_id: 's', title: '节奏', status: 'completed',
+        step: '节奏', questions: [{ id: 'q', question: '如何调整？', options: [] }] }, ctx), /skill_load/)
+    }
+    return { finalText: '未加载。', toolCalls: [], iterations: 1 }
+  })
+  const options = makeOptions(new AbortController().signal)
+  options.skillPlan = { mode: 'auto', items: [{ id: 'novel-pacing', name: '叙事节奏', state: 'candidate' }] }
+  options.tools = [{ definition: { name: 'skill_load' }, handler: async () => ({ content: '加载失败', isError: true }) }]
+  const result = await loop.run(options)
+  assert.equal(result.status, 'done', result.error)
+  assert.deepEqual(result.usedSkillIds, [])
+  assert.ok(!conversation.persistedEvents.some((event) => ['skill_workflow', 'user_input_requested'].includes(event.kind)))
+})
 
 test('自动补选加载成功后记录规范技能回执，并允许该技能暂停询问用户', async () => {
   const { loop, conversation } = makeLoop(async (params) => {
@@ -162,6 +180,7 @@ test('自动补选加载成功后记录规范技能回执，并允许该技能�
   assert.equal(result.status, 'done')
   assert.equal(result.waitingForUser, true)
   const plan = conversation.persistedEvents.findLast((event) => event.kind === 'skill_plan')
+  assert.deepEqual(result.usedSkillIds, ['novel-worldbuilding'])
   assert.deepEqual(plan.items, [
     { id: 'novel-pacing', name: '叙事节奏', state: 'candidate' },
     { id: 'novel-worldbuilding', name: '世界观设计', state: 'loaded' }
@@ -228,10 +247,14 @@ test('技能请求作者选择后持久化检查点，阻止后续写入且不�
 
 test('没有技能权限的场景不注入技能交互工具', async () => {
   const { loop } = makeLoop(async (params) => {
-    assert.ok(!params.tools.some((tool) => tool.definition.name === 'skill_ask_user'))
+    assert.ok(!params.tools.some((tool) => ['skill_ask_user', 'skill_workflow'].includes(tool.definition.name)))
     return { finalText: '普通回复', toolCalls: [], iterations: 1 }
   })
-  await loop.run(makeOptions(new AbortController().signal))
+  const options = makeOptions(new AbortController().signal)
+  assert.equal((await loop.run(options)).status, 'done')
+  options.surface.allowedTools = ['skill_load']
+  options.tools = [{ definition: { name: 'skill_load' }, handler: async () => ({ content: '技能正文' }) }]
+  assert.equal((await loop.run(options)).status, 'done')
 })
 
 function makeLoop(runAgentImpl) {
@@ -750,10 +773,12 @@ for (const scope of ['project', 'chapter', 'selection']) {
     })), plan, ledger)
     for (let index = 0; index < 6; index += 1) assert.equal((await read.handler({}, {})).content, 'ok')
     const readLimit = await read.handler({}, {})
+    assert.equal(readLimit.isError, true)
     assert.match(readLimit.content, /读取次数已达上限（6 次）/)
     assert.match(readLimit.content, /助手执行上限.*设为 0/)
     for (let index = 0; index < 3; index += 1) assert.equal((await search.handler({}, {})).content, 'ok')
     const searchLimit = await search.handler({}, {})
+    assert.equal(searchLimit.isError, true)
     assert.match(searchLimit.content, /搜索次数已达上限（3 次）/)
     assert.match(searchLimit.content, /助手执行上限.*设为 0/)
     assert.deepEqual(calls, { read_project_data: 6, search_project: 3 })

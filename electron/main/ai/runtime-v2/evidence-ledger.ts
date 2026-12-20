@@ -130,7 +130,7 @@ function coerceLightweightArgs(
 
 function stopForBudget(ledger: EvidenceLedger, note: string): ToolHandlerResult {
   ledger.markBudgetExhausted(note)
-  return { content: note }
+  return { content: note, isError: true }
 }
 
 function normalizePreview(content: string): string {

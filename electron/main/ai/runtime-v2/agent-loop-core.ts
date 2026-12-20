@@ -43,6 +43,7 @@ import type { ChapterDraftOutcome, ChapterDraftTarget } from './tools/chapter-ed
 import { formatUnknownError } from '../error-message'
 import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
 import { createSkillInteractionTools } from './skill-interaction'
+import { filterToolsBySurface } from './permission'
 import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
 import { BatchReadCoverage, missingBatchPlan, resolveBatchGoals, type BatchGoals } from './batch-goals'
 
@@ -87,6 +88,7 @@ export interface AgentLoopRunResult {
   status: TurnStatus
   usage?: AiRunUsage
   toolCalls: ToolCallTrace[]
+  usedSkillIds: string[]
   agentIterations: number
   modelRequests?: AiModelRequestTrace[]
   error?: string
@@ -346,7 +348,10 @@ export class AgentLoopCore {
     const interactionTools = availableTools.some((tool) => tool.definition.name === 'skill_load')
       ? createSkillInteractionTools({
           goal: options.turnInput.workflowGoal ?? options.turnInput.userMessage,
-          isSkillAllowed: (id) => !options.skillPlan || (options.skillPlan.mode !== 'off' && skillItems.has(id)),
+          isSkillAllowed: (id) => {
+            const state = skillItems.get(id)?.state
+            return options.skillPlan?.mode !== 'off' && (state === 'injected' || state === 'loaded')
+          },
           onQuestion: (request) => {
             pendingQuestion = { ...request, decisions: options.turnInput.workflowDecisions ?? [], steps: [...workflowSteps.values()] }
             this.dispatch(sessionId, turnId, { kind: 'user_input_requested', seq: 0, request: pendingQuestion })
@@ -357,7 +362,8 @@ export class AgentLoopCore {
           }
         })
       : []
-    const tools = [...availableTools, ...interactionTools, ...taskTools].map((tool): Tool => ({
+    const allowedInteractions = filterToolsBySurface(interactionTools, options.surface)
+    const tools = [...availableTools, ...allowedInteractions, ...taskTools].map((tool): Tool => ({
       ...tool,
       handler: async (args, ctx) => {
         ctx.signal.throwIfAborted()
@@ -565,6 +571,7 @@ export class AgentLoopCore {
       status,
       usage,
       toolCalls,
+      usedSkillIds: [...skillItems.values()].filter((item) => item.state !== 'candidate').map((item) => item.id),
       agentIterations,
       modelRequests: modelRequests.length ? modelRequests : undefined,
       error: errorMessage,

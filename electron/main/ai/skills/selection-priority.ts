@@ -13,9 +13,9 @@ function normalizeMention(value: string): string {
   return value.normalize('NFKC').toLocaleLowerCase('zh-CN').replace(/[ \t]+/g, ' ').trim()
 }
 
-function resolveSkillMention(skill: Pick<CandidateSkill, 'id' | 'name'>, userPrompt: string): 'include' | 'exclude' | undefined {
+function resolveSkillMention(skill: Pick<CandidateSkill, 'id' | 'name'>, userPrompt: string) {
   const prompt = normalizeMention(userPrompt)
-  const mentions: Array<{ index: number; excluded: boolean }> = []
+  const mentions: Array<{ index: number; excluded: boolean; requested: boolean }> = []
   for (const alias of new Set([skill.id, skill.name].map(normalizeMention).filter((value) => value.length >= 2))) {
     const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     // 英文 ID 必须完整命中，避免 story 匹配到 story-long-write。
@@ -24,22 +24,30 @@ function resolveSkillMention(skill: Pick<CandidateSkill, 'id' | 'name'>, userPro
     for (const match of prompt.matchAll(new RegExp(`${before}${escaped}${after}`, 'g'))) {
       const prefix = prompt.slice(0, match.index).split(/[，,。；;！!？?\r\n]/).at(-1) ?? ''
       const directive = prefix.split(/(?:改用|而是(?:使用|用)?|但(?:是)?(?:请)?(?:使用|用)|but use|instead use)/).at(-1) ?? ''
-      const excluded = /(?:不要|请勿|别|禁止|不再|无需|不必)(?:再)?(?:使用|调用|加载|启用|选用|选择|用)|不用|禁用|停用|排除|\b(?:without|avoid|(?:do not|don['’]t|never)\s+(?:use|load|enable))\b/.test(directive)
-        || /(?:不要|别选|不选)\s*[`'"“”‘’]*$/.test(directive)
-      mentions.push({ index: match.index, excluded })
+      const excluded = /(?:不要|请勿|别|禁止|不再|无需|不必|不)(?:再)?(?:使用|调用|加载|启用|选用|选择|用)|禁用|停用|排除|\b(?:without|avoid|(?:do not|don['’]t|never)\s+(?:use|load|enable))\b/.test(directive)
+        || /(?:不要|别选|不选)\s*[`'"“”‘’$\/]*$/.test(directive)
+      const askingHow = /(?:如何|怎么|怎样|能否|是否|可以|\bhow to|\bhow do i)\s*(?:使用|调用|加载|启用|用|use|load)\s*(?:技能|skill)?\s*[`'"“”‘’$\/]*$/.test(prefix)
+      const requested = !askingHow && (/(?:使用|调用|加载|启用|选用|改用|用|\buse|\bload)\s*(?:技能|skill)?\s*[`'"“”‘’$\/]*$/.test(prefix)
+        || /(?:^|\s)[$\/]$/.test(prefix))
+      mentions.push({ index: match.index, excluded, requested })
     }
   }
-  const last = mentions.sort((a, b) => a.index - b.index).at(-1)
-  return last ? (last.excluded ? 'exclude' : 'include') : undefined
+  return mentions.sort((a, b) => a.index - b.index).at(-1)
+}
+
+/** 区分“请用某技能”和“某技能是什么”，避免咨询时启动整套流程。 */
+export function isSkillUseRequested(skill: Pick<CandidateSkill, 'id' | 'name'>, userPrompt: string): boolean {
+  const mention = resolveSkillMention(skill, userPrompt)
+  return Boolean(mention?.requested && !mention.excluded)
 }
 
 /** 用户点名时识别完整 ID/名称，并尊重同一请求中的否定与后续改口。 */
 export function isSkillExplicitlyMentioned(skill: Pick<CandidateSkill, 'id' | 'name'>, userPrompt: string): boolean {
-  return resolveSkillMention(skill, userPrompt) === 'include'
+  return resolveSkillMention(skill, userPrompt)?.excluded === false
 }
 
 export function isSkillExplicitlyExcluded(skill: Pick<CandidateSkill, 'id' | 'name'>, userPrompt: string): boolean {
-  return resolveSkillMention(skill, userPrompt) === 'exclude'
+  return resolveSkillMention(skill, userPrompt)?.excluded === true
 }
 
 /**

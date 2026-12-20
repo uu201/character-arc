@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isSkillExplicitlyExcluded, isSkillExplicitlyMentioned, selectSkillCandidates } from './selection-priority.ts'
+import { isSkillExplicitlyExcluded, isSkillExplicitlyMentioned, isSkillUseRequested, selectSkillCandidates } from './selection-priority.ts'
 import { findSkillDefinitionByIdOrName } from './registry-merge.ts'
 
 function entry(id, name, total, required = false) {
@@ -15,6 +15,16 @@ function entry(id, name, total, required = false) {
 }
 
 const compare = (a, b) => b.breakdown.total - a.breakdown.total
+
+test('要求执行的技能与咨询、排除和普通提及分开处理', () => {
+  const skill = entry('story-long-write', '长篇写作', 0).skill
+  for (const prompt of ['请使用长篇写作', '用 `story-long-write`', '/story-long-write 开书', 'Use $story-long-write']) {
+    assert.equal(isSkillUseRequested(skill, prompt), true, prompt)
+  }
+  for (const prompt of ['长篇写作有什么用？', '如何使用 /story-long-write？', '不使用长篇写作', '不要使用 /story-long-write', '介绍 story-long-write', '请用 story-long-write-extra']) {
+    assert.equal(isSkillUseRequested(skill, prompt), false, prompt)
+  }
+})
 
 test('点名完整技能 ID，不把短 ID 当作其他技能的前缀', () => {
   const router = entry('story', 'story', 10)

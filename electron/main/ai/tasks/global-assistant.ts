@@ -184,8 +184,7 @@ ${formatKnowledgeDocuments(context.knowledgeDocuments) || '暂无'}${retrievalBl
 最近对话：
 ${formatRecentMessages(context.recentMessages) || '暂无'}
 
-当前项目启用 skills：
-${skillsSummary || '暂无'}
+${skillsSummary ? `当前项目启用 skills：\n${skillsSummary}` : ''}
 
 用户请求：
 ${String(context.userPrompt ?? '')}

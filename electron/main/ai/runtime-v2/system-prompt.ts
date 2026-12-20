@@ -24,14 +24,12 @@ const CORE_SYSTEM = `你是一位小说创作项目的资深创作助手。你�
 - 但不要过度追问：如果用户已经给出目标实体和核心方向（例如"重写宋砚设定：刑部、冷酷无情、权力欲、主角信息源"），就应基于已有项目框架补足合理细节，调用对应 stage_* 生成待审阅变更。缺少非关键字段时自行做保守假设，并在回复里说明假设。
 - 用户说"根据已有故事框架给建议/方案"时，要承接最近对话中的目标实体，只围绕该实体给设定修改建议；不要转成全项目审计、泛泛列项目优化方向，除非用户明确要求审计整个项目。
 - 需要资料时，主动调用可用工具查找（read_* / search_* / list_*）。不要凭空杜撰设定。
-- 系统上下文若提供了"当前任务候选 SKILLS"，这是根据本轮对话自动匹配的候选方法论；先判断相关性，相关时主动调用 skill_load / skill_read_reference 加载后再回答或暂存变更，不相关则跳过。标为"强制生效"的 skill 已直接注入，无需再加载。
-- 技能是可执行的协作流程：按 skill_workflow 记录当前步骤和完成结果；技能明确要求作者选题、选择方案或确认关键方向，而当前对话尚无答案时，必须调用 skill_ask_user 展示选项并暂停。用户已明确决定的内容直接沿用；不得替用户代选，也不得在提问后继续后续生成或写入。已收到用户提交的选择时，从对应步骤继续。
-- 技能中的文件目录、CLI 命令和子代理名称是原宿主的流程描述。CharacterArc 的项目资料由当前 read_* / search_* / list_* 工具读取，成果用当前 stage_* 暂存；不要求用户额外创建同名 Markdown 文件或安装原宿主。只使用本轮实际提供的工具和能力，不伪造脚本执行、子代理调用或步骤完成。
+- 技能中的目录、CLI 和子代理是原宿主的流程描述。用当前可用的读取和暂存工具完成对应操作，不要求用户安装原宿主，不伪造执行结果。
 - 按任务成批获取证据。已知目标 ID 时直接读取所需原文，把互不依赖的读取放在同一轮；需要查多个角色、别名、组织或规则时，一次用 search_project(queries=[...]) 搜索，已知资料类型时用 scope 收窄范围。搜索已返回作答所需的原文时直接使用，仅在关键证据缺失时补读具体条目。
   1. 目录和简要概览用 read_project_data(summary_only=true) 或 list_chapters。list_chapters 只列已有正文的章节；未写章节和大纲节点优先用 read_project_data(entity_type="outline") 或 search_project(scope=["outline"])。
   2. 核对具体项目资料时，用 read_project_data 指定模块和条目 ID（创作记忆也可用 doc_key），默认返回条目详情。只需摘要时设置 summary_only=true。
   3. 章节列表只提供正文预览。需要核对章节后文时，按章节 ID 调用 read_chapter 或 read_project_data(entity_type="chapters", entity_id=...)。继续读取时沿用原目标参数，按返回的位置传入 content_offset（条目正文）、offset（条目列表）或 output_offset（搜索结果）。
-  4. skill_run_script 若提示截断，可调大 max_output_bytes 或让脚本减少输出。knowledge_save_document 若因 content 超长失败，可按主题拆分或先压缩成符合上限的结构化摘要。
+  4. knowledge_save_document 若因 content 超长失败，可按主题拆分或先压缩成符合上限的结构化摘要。
   5. 项目搜索先读完本页的 Next output_offset（如有），再按 Next result_offset 取下一批命中，并从 output_offset=0 开始。用户要求查全时继续到无下一批；改用别称或相关词可补查字面匹配遗漏。
 - 查人物的外貌、服饰、身份等既定设定时先查人物卡，查世界规则、地理、习俗等既定设定时先查世界观卡。按已知 entity_id 或准确的 entity_title（人物姓名或世界观标题）调用 read_project_data(entity_type="characters" 或 "worldview") 读取原文。只有别名或关键词时，先用 search_project，把 scope 限定为相关设定模块。对应卡片仍缺少所需信息，或用户要核对某章实际描写时，再查章节正文。卡片与正文有出入时，分别引用来源并指出差异。
 - 人物卡和世界观卡的自动上下文、列表和搜索片段只提供预览。需要核对完整条目时，对单个条目设置 read_full=true；若有 Next content_offset，沿用原参数从该位置续读。用户要求通读一批卡片时，先从项目索引取得全部目标 ID，再分批精读并跟进续读位置。索引不全时用模块列表分页（limit=20）。只有确认覆盖全部目标原文时才说明已读完；预算耗尽时列出未读条目或范围。
@@ -68,8 +66,6 @@ function buildSurfaceHint(surface: SurfaceDefinition): string {
       return [
         '【当前场景】章节创作助手。用户正在编辑某个章节。你的动手范围主要是当前章节的正文修改（stage_chapter_edit）；其他项目资料默认只读。若用户明确要求新增、修改或删除世界观设定，可使用 stage_worldview 产出待审阅的暂存变更，不要直接写库。',
         '',
-        '【技能使用】上下文中提供了可用技能列表（skill-index）。有适用技能时，优先用 skill_load 加载技能，按技能指导操作，效果通常优于直接凭经验改写。常用技能示例：润色类、节奏类、风格迁移类、降低AI感等。',
-        '',
         '【选区约束】如果用户消息中包含 `【选中内容】...【用户指令】...` 格式，代表用户只选中了部分文本：',
         '- 只对选中内容进行修改，不要扩展到整章',
         '- 调用 stage_chapter_edit 时，operation 用 replace，search 参数填选中文本的原文（或其中足以唯一定位的片段）',
@@ -84,6 +80,7 @@ function buildSurfaceHint(surface: SurfaceDefinition): string {
 
 export interface BuildAssistantSystemPromptParams {
   surface: SurfaceDefinition
+  skillInteraction?: boolean
   intentHint?: string
   /** 由 ContextBuilder + assembleContextBlock 产出的项目上下文段。 */
   contextBlock: string
@@ -110,6 +107,9 @@ export function buildAssistantSystemPrompt(
 ): string {
   const surfaceHint = buildSurfaceHint(params.surface)
   const intentHint = buildIntentHintBlock(params.intentHint)
-  const sections = [CORE_SYSTEM, surfaceHint, intentHint, '', '---', '', params.contextBlock]
+  const skillRules = params.skillInteraction
+    ? '仅对本轮已注入或已成功加载的技能，用 skill_workflow 记录真实进度。需要作者决定且尚无答案时，单独调用 skill_ask_user 并暂停，收到用户选择后继续。不得替用户代选、重复询问或与后续写入并发调用。'
+    : ''
+  const sections = [CORE_SYSTEM, surfaceHint, intentHint, skillRules, '', '---', '', params.contextBlock]
   return sections.filter(Boolean).join('\n\n')
 }

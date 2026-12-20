@@ -159,7 +159,7 @@ function emitTurnRunLog(params: {
     finishedAt,
     params.result.usage,
     [],
-    [],
+    params.result.usedSkillIds,
     false,
     params.result.finalText || params.result.error || params.request.userMessage,
     params.result.error ?? '',

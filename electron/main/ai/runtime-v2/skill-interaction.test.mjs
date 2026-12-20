@@ -59,10 +59,11 @@ test('数据库回放恢复问题、选项和步骤；用户回答恢复目标�
   assert.deepEqual(resumed.skillPolicy, { mode: 'only', skillIds: ['story-long-write'] })
 })
 
-test('自动补选技能的最新回执随会话保存，刷新后回答仍恢复补选技能', async (t) => {
+test('刷新后只恢复已注入和已加载的技能，未使用的自动候选不会变成强制技能', async (t) => {
   const { db, cm, session, turn } = setup(t)
   cm.appendEvent(turn.id, { kind: 'skill_plan', seq: 0, mode: 'auto', items: [
     { id: 'story-long-write', name: '长篇写作', state: 'candidate' },
+    { id: 'novel-core', name: '基础规则', state: 'injected' },
     { id: 'novel-worldbuilding', name: '世界观设计', state: 'loaded' }
   ] })
   const tools = createSkillInteractionTools({ goal: turn.userMessage,
@@ -75,7 +76,7 @@ test('自动补选技能的最新回执随会话保存，刷新后回答仍恢�
   const reloaded = new ConversationManager(db)
   const request = getRequest(reloaded, turn.id)
   const resumed = resolveSkillUserInput(reloaded, session.id, { turnId: turn.id, requestId: request.id, answers: { genre: '玄幻' } })
-  assert.deepEqual(resumed.skillPolicy, { mode: 'only', skillIds: ['story-long-write', 'novel-worldbuilding'] })
+  assert.deepEqual(resumed.skillPolicy, { mode: 'only', skillIds: ['novel-core', 'novel-worldbuilding'] })
   assert.match(resumed.context, /技能：novel-worldbuilding/)
   assert.match(resumed.context, /用户回答：玄幻/)
 })

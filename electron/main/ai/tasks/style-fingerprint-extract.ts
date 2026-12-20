@@ -26,9 +26,10 @@ const handler: TaskHandler = {
 
 ## 强制工作流程
 
-1. **优先调用** \`skill_load("style-fingerprint")\` 加载风格指纹提取方法论。
-   如果返回错误说该 skill 不存在，fallback 到你自己掌握的文学风格分析框架。
-2. 按需 \`skill_read_reference("style-fingerprint", "references/fingerprint-schema.md")\` 加载输出 schema。
+1. 遵循本轮已注入的风格指纹方法论。若未提供，使用通用文学风格分析框架。
+2. ${input.injectedSkillIds?.includes('style-fingerprint')
+    ? '按需调用 skill_read_reference("style-fingerprint", "references/fingerprint-schema.md") 读取输出规范。'
+    : '参照下方文档格式组织结果。'}
 3. 对用户提供的参考小说原文进行**六大维度**深度分析：
    - 叙事层（POV/时间结构/章节机制）
    - 语言层（句式/词汇/节奏）
@@ -83,7 +84,7 @@ ${sourceText || '（未提供原文文本——请告诉用户需要先提供参
 
 ## 行动指令
 
-按 system prompt 里"强制工作流程"逐步推进：加载 skill → 分析六大维度 → 落库风格指纹文档 → 给出确认总结。`
+按强制工作流程分析六大维度，保存风格指纹文档后给出确认总结。`
     }
   },
   normalize(raw: string): AiTaskResult {

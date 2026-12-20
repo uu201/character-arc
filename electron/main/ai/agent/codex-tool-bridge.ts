@@ -182,7 +182,8 @@ function buildFollowupPrompt(
     return [
       `### 结果 ${index + 1}：${item.tool}${item.isError ? '（失败）' : ''}`,
       `参数：${stableStringify(item.arguments)}`,
-      isSettingPage || (item.tool === 'search_project' && !item.isError) ? item.content : item.content.slice(0, MAX_TOOL_RESULT_CHARS)
+      isSettingPage || (!item.isError && ['search_project', 'skill_load', 'skill_read_reference'].includes(item.tool))
+        ? item.content : item.content.slice(0, MAX_TOOL_RESULT_CHARS)
     ].join('\n')
   }).join('\n\n')
   return [
@@ -285,8 +286,8 @@ export async function runCodexToolAgent(
       }
     }
 
-    let stepHasError = false
     for (const [index, call] of envelope.toolCalls.entries()) {
+      params.ctx.signal.throwIfAborted()
       if (params.shouldStop?.()) break
       const toolUseId = `codex-${step}-${index + 1}`
       const startedAt = Date.now()
@@ -332,26 +333,14 @@ export async function runCodexToolAgent(
         ...(isError ? { error: content.slice(0, 240) } : {})
       })
       observations.push({ tool: call.name, arguments: call.arguments, content, isError })
-      stepHasError ||= isError
     }
 
+    // 同一响应中的 finalText 生成时尚未看到工具结果，下一轮再据实回答。
     if (params.shouldStop?.()) return { finalText: '', toolCalls: traces, iterations: step, usage }
-
-    // 兼容少数模型在同一协议响应中同时给出成功工具调用和最终说明。
-    if (envelope.finalText && !stepHasError) {
-      params.handlers.onTextDelta(envelope.finalText)
-      return {
-        finalText: envelope.finalText,
-        toolCalls: traces,
-        iterations: step,
-        usage
-      }
-    }
   }
 
-  const stagedCount = traces.filter((trace) => trace.status === 'ok' && trace.tool.startsWith('stage_')).length
-  if (stagedCount > 0) {
-    const finalText = `已生成 ${stagedCount} 条待审阅变更，请在右侧暂存区逐条确认。`
+  if (traces.some((trace) => trace.status === 'ok' && trace.tool.startsWith('stage_'))) {
+    const finalText = '已达到本轮执行上限。部分暂存工具已执行，请在暂存区核对实际变更及未完成的内容。'
     params.handlers.onTextDelta(finalText)
     return {
       finalText,

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { buildCodexExecArgs, parseCodexJsonLine, resolveCodexCommand } from './codex-cli.ts'
-import { normalizeSettings, validateSettings } from './settings.ts'
+import './test-module-resolution.mjs'
+const { buildCodexExecArgs, parseCodexJsonLine, resolveCodexCommand } = await import('./codex-cli.ts')
+const { normalizeSettings, validateSettings } = await import('./settings.ts')
 import { getAiProviderCatalogEntry, shouldTryStreamingAgent } from '../../shared/ai-provider-catalog.ts'
 
 const codexSettings = {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import '../test-module-resolution.mjs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { formatAiErrorMessage, formatUnknownError, isAiConnectionInterruptedError } from '../error-message.ts'
@@ -9,15 +9,6 @@ registerHooks({
     if (specifier === 'electron') {
       const source = 'export const app = { getAppPath() { throw new Error("测试不访问 Electron 应用目录") } }'
       return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true }
-    }
-    if (specifier.startsWith('@shared/')) {
-      return nextResolve(new URL(`../../../shared/${specifier.slice(8)}.ts`, import.meta.url).href, context)
-    }
-    if (specifier.startsWith('.') && context.parentURL && !/\.[cm]?[jt]s$/.test(specifier)) {
-      const candidate = new URL(`${specifier}.ts`, context.parentURL)
-      if (existsSync(candidate)) return nextResolve(candidate.href, context)
-      const index = new URL(`${specifier}/index.ts`, context.parentURL)
-      if (existsSync(index)) return nextResolve(index.href, context)
     }
     return nextResolve(specifier, context)
   }
@@ -465,6 +456,29 @@ test('用户输入暂停会终止 SDK 步骤，不发送下一轮请求或自动
   assert.equal(result.iterations, 1)
 })
 
+test('工具轮的进度文字不污染最终答复，步骤用尽时收尾能看到抛出的工具错误', async (t) => {
+  let requests = 0
+  let synthesis
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (++requests === 1) return response([
+      chunk({ content: '我先加载技能。' }),
+      chunk({ tool_calls: [{ index: 0, id: 'call-1', type: 'function',
+        function: { name: 'skill_workflow', arguments: '{}' } }] }),
+      chunk({}, 'tool_calls'), '[DONE]'
+    ])
+    synthesis = JSON.parse(options.body)
+    return response([chunk({ content: '未能登记进度。' }), chunk({}, 'stop'), '[DONE]'])
+  })
+  const run = params({ maxSteps: 1, tools: [{
+    definition: { name: 'skill_workflow', description: '记录进度', inputSchema: { type: 'object', properties: {} } },
+    handler: async () => { throw new Error('该技能尚未加载') }
+  }] })
+  const result = await runAgent(run.input)
+  assert.equal(result.toolCalls[0].status, 'error')
+  assert.match(JSON.stringify(synthesis.messages), /该技能尚未加载/)
+  assert.equal(result.finalText, '未能登记进度。')
+})
+
 test('失败的工具结果不进入成功缓存，允许下一轮重新执行', async (t) => {
   let requests = 0
   let toolEffects = 0
@@ -488,12 +502,61 @@ test('失败的工具结果不进入成功缓存，允许下一轮重新执行',
   assert.equal(result.finalText, '已读取资料。')
 })
 
+for (const task of ['reference-deep-analyze', 'style-fingerprint-extract']) {
+  test(`${task} 关闭技能后不再要求加载，模型口头宣称已保存不会被当成成功`, async (t) => {
+    const { runAgentTask } = await import('./index.ts')
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+      const body = JSON.parse(options.body)
+      assert.deepEqual(body.tools.map((tool) => tool.function.name), ['knowledge_save_document'])
+      assert.doesNotMatch(JSON.stringify(body.messages), /skill_load|skill_read_reference/)
+      return response([chunk({ content: '已经保存到知识中心。' }), chunk({}, 'stop'), '[DONE]'])
+    })
+    await assert.rejects(runAgentTask({ task, settings: params().input.settings,
+      context: { sourceText: '测试文本', skillPolicy: { mode: 'off', skillIds: [] } } }), /未保存到知识中心/)
+  })
+}
+
+test('拆书只有一份总纲时保留工具记录，避免把部分文档当成完整结果', async (t) => {
+  const { runAgentTask } = await import('./index.ts')
+  const doc = { title: '总纲', sourceType: 'reference-summary', content: '测试总纲' }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? response([
+    chunk({ tool_calls: [{ index: 0, id: 'save-1', type: 'function',
+      function: { name: 'knowledge_save_document', arguments: JSON.stringify(doc) } }] }),
+    chunk({}, 'tool_calls'), '[DONE]'
+  ]) : response([chunk({ content: '已保存全部。' }), chunk({}, 'stop'), '[DONE]']))
+  await assert.rejects(runAgentTask({ task: 'reference-deep-analyze', settings: params().input.settings,
+    context: { sourceText: '测试文本', skillPolicy: { mode: 'off', skillIds: [] } } }), (error) => {
+    assert.match(error.message, /至少 3 份/)
+    assert.equal(error.aiRunMeta.toolCalls[0].status, 'ok')
+    assert.equal(error.aiRunMeta.producedKnowledgeDocuments, undefined)
+    return true
+  })
+})
+
+test('风格指纹任务实际调用保存工具后返回文档和执行记录', async (t) => {
+  const { runAgentTask } = await import('./index.ts')
+  const doc = { title: '作者风格指纹', sourceType: 'reference-summary', content: '叙事层：第一人称' }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? response([
+    chunk({ tool_calls: [{ index: 0, id: 'save-1', type: 'function',
+      function: { name: 'knowledge_save_document', arguments: JSON.stringify(doc) } }] }),
+    chunk({}, 'tool_calls'), '[DONE]'
+  ]) : response([chunk({ content: '已保存。' }), chunk({}, 'stop'), '[DONE]']))
+  const { meta } = await runAgentTask({ task: 'style-fingerprint-extract', settings: params().input.settings,
+    context: { sourceText: '测试文本', skillPolicy: { mode: 'off', skillIds: [] } } })
+  assert.equal(meta.producedKnowledgeDocuments[0].content, doc.content)
+  assert.equal(meta.toolCalls[0].status, 'ok')
+})
+
 test('非流式 Agent 沿用调用方的取消信号，不继续发请求', async (t) => {
   const { runAgentTask } = await import('./index.ts')
   const controller = new AbortController()
   let requests = 0
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     requests++
+    const body = JSON.parse(options.body)
+    assert.ok(!body.tools.some((tool) => tool.function.name.startsWith('skill_')))
     controller.abort()
     options.signal.throwIfAborted()
     return response([chunk({ content: '{"entries":[]}' }), chunk({}, 'stop'), '[DONE]'])

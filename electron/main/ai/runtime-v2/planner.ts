@@ -18,7 +18,8 @@ export interface AssistantRuntimePlan {
   guidance: string
 }
 
-const BASE_CONTEXT: ContextProviderId[] = ['project-brief', 'recent-messages', 'skill-index']
+// 技能索引由执行计划按本轮策略和实际权限生成，避免重复注入项目全量列表。
+const BASE_CONTEXT: ContextProviderId[] = ['project-brief', 'recent-messages']
 
 /** 具体的章节修改方向词——命中说明用户已给出明确改法，无需追问。对齐 v1。 */
 const CONCRETE_EDIT_DIRECTIONS = [

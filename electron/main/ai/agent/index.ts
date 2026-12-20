@@ -8,27 +8,20 @@ import type {
 } from '../shared-types'
 import { normalizeSettings, validateSettings, resolveMaxTokens, shouldOmitMaxTokens } from '../settings'
 import { getTaskHandler } from '../tasks'
-import { getAllSkills, getSkillById, resolveTaskSkills } from '../skills'
-import { isSkillEnabledForTask } from '../skills/task-selection'
+import { getAllSkills, getSkillById, isSkillAllowedByPolicy, resolveSkillEnabledOverrides, resolveTaskSkills } from '../skills'
 import { addAiRunUsage, aiGenerateTextWithUsage } from '../generate'
 import { buildPromptInput } from '../runtime/context-builder'
 import { enrichTaskContextForGeneration } from '../runtime/task-context'
 import { buildRunMeta, buildResponsePreview } from '../runtime/run-meta'
 import { logPrompt, logResponse, logSelection, logError } from '../runtime/logging'
 import { buildRepairPrompt } from '../prompts/repair'
-import { runAgent } from './run-agent'
+import { runAgent, type RunAgentResult } from './run-agent'
 import { createSkillTools } from './tools/skill-tools'
 import { createKnowledgeTools } from './tools/knowledge-tools'
 import { createChapterTools } from './tools/chapter-tools'
 import { createProjectDataTools } from './tools/project-data-tools'
-import { buildAgentBehaviorRules, buildSkillIndex } from './system-prompt'
+import { buildAgentBehaviorRules, buildAgentSkillPlan } from './system-prompt'
 import { formatAiErrorMessage } from '../error-message'
-
-function stripSkillFrontmatter(content: string): string {
-  const match = content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/)
-  if (!match) return content
-  return content.slice(match[0].length)
-}
 
 /**
  * 非流式 agent 各任务的工具循环步数上限。
@@ -70,31 +63,33 @@ export async function runAgentTask(
   const chapterId = String(task.context.chapterId ?? '').trim() || undefined
 
   const handler = getTaskHandler(task.task)
-  const { projectId, skills: candidateSkills, usedSkillIds } = await resolveTaskSkills(task)
+  const { projectId, skills: candidateSkills, policy } = await resolveTaskSkills(task)
+  const mode = handler.useSkills === false ? 'off' : policy.mode
   signal?.throwIfAborted()
   logSelection(task.task, candidateSkills, knowledgeContext?.usedKnowledge ?? [])
   await enrichTaskContextForGeneration(task, settings)
   signal?.throwIfAborted()
 
-  const input = buildPromptInput(task, candidateSkills, knowledgeContext)
-  const prompt = handler.buildPrompt(input)
-  const baseMaxTokens = handler.resolveMaxTokens?.(input) ?? resolveMaxTokens(task) ?? 4096
-  // 与流式 agent 路径保持一致：抬高输出预算下限，避免推理模型把预算耗在推理 token 上导致空输出。
-  const maxTokens = shouldOmitMaxTokens(task.task) ? undefined : Math.max(baseMaxTokens, 16000)
-
   const candidateSkillDefs = candidateSkills
     .map((sel) => getSkillById(sel.id, projectId || undefined))
     .filter((s): s is NonNullable<typeof s> => Boolean(s))
 
-  const requiredSkillDefs = candidateSkillDefs.filter((s) => s.manifest.required)
-  const optionalSkillDefs = candidateSkillDefs.filter((s) => !s.manifest.required)
+  const userPrompt = String(task.context.userPrompt ?? '')
+  const enabledOverrides = resolveSkillEnabledOverrides(task, projectId)
+  const preferredId = task.task === 'reference-deep-analyze' ? 'story-long-analyze'
+    : task.task === 'style-fingerprint-extract' ? 'style-fingerprint' : undefined
+  const preferred = mode === 'auto' && preferredId ? getSkillById(preferredId, projectId) : undefined
+  const mandatory = preferred && (enabledOverrides?.get(preferred.id) ?? preferred.enabled)
+    && isSkillAllowedByPolicy(preferred, policy, userPrompt) ? preferred : undefined
+  if (mandatory && !candidateSkillDefs.some((skill) => skill.id === mandatory.id)) candidateSkillDefs.unshift(mandatory)
+  const skillPlan = buildAgentSkillPlan(candidateSkillDefs, mode, userPrompt, mode !== 'off', mandatory?.id)
+  const usedSkillIds = skillPlan.items.filter((item) => item.state === 'injected').map((item) => item.id)
 
-  const requiredSkillBlock = requiredSkillDefs.length
-    ? `\n\n## 强制生效的 SKILLS（已直接注入，无需调用 skill_load）\n\n${requiredSkillDefs.map((s) => {
-        const body = stripSkillFrontmatter(s.content).trim().slice(0, 2000)
-        return `### ${s.name}\n${body}`
-      }).join('\n\n')}`
-    : ''
+  // Agent 统一在系统提示中挂载技能，避免任务模板把候选正文也当作已启用技能。
+  const input = buildPromptInput(task, [], knowledgeContext)
+  const prompt = handler.buildPrompt({ ...input, injectedSkillIds: usedSkillIds })
+  const baseMaxTokens = handler.resolveMaxTokens?.(input) ?? resolveMaxTokens(task) ?? 4096
+  const maxTokens = shouldOmitMaxTokens(task.task) ? undefined : Math.max(baseMaxTokens, 16000)
 
   const globalAssistantRules = task.task === 'global-assistant' || task.task === 'global-assistant-proposal'
     ? [
@@ -104,8 +99,6 @@ export async function runAgentTask(
         '- Decide which project modules to inspect before answering. Do not rely only on short summaries when the request depends on concrete project facts.',
         '- Prefer `read_project_data` without `entity_type` to get a quick index, then read only the modules that matter.',
         '- Use narrow reads whenever possible: `summary_only=true` for reconnaissance, `limit` to avoid over-reading, `entity_id` for exact entities, and `doc_key` for creative memory.',
-        '- When the user asks what skills exist, what skills are enabled, or asks to summarize every skill, you must call `skill_list` first and answer from its result. The skill index above is only the current task-matched subset, not the complete registry.',
-        '- Do not rely on the static skill list alone. When the task may benefit from project skills, you must decide which skills are relevant and explicitly call `skill_load` yourself before concluding.',
         '- Use `search_project` first when the user mentions a specific concept, role, event, clue, workflow artifact, or rule and you are not sure where it lives.',
         '- Treat `project_constraints` as hard boundaries and `workflow_documents` as creative memory. If they may affect the answer, inspect them before concluding.',
         '- Prefer targeted reads over loading every module. Read just enough context to answer well.',
@@ -113,12 +106,17 @@ export async function runAgentTask(
       ].join('\n')
     : ''
 
-  const systemPrompt = `${prompt.system}${requiredSkillBlock}\n${buildSkillIndex(optionalSkillDefs)}\n${buildAgentBehaviorRules()}${globalAssistantRules}`
+  const systemPrompt = [prompt.system, skillPlan.prompt, buildAgentBehaviorRules(), globalAssistantRules].filter(Boolean).join('\n\n')
 
-  const skillTools = createSkillTools({
+  const skillTools = mode === 'off' ? [] : createSkillTools({
     resolveSkill: (id) => getSkillById(id, projectId || undefined),
     listSkills: () => getAllSkills(projectId || undefined),
-    resolveSkillEnabled: (skill) => isSkillEnabledForTask(task, skill.id, projectId),
+    resolveSkillEnabled: (skill) => enabledOverrides?.get(skill.id) ?? skill.enabled,
+    allowSkillUse: (skill) => isSkillAllowedByPolicy(skill, policy, userPrompt),
+    onSkillLoaded: (skill) => {
+      if (!usedSkillIds.includes(skill.id)) usedSkillIds.push(skill.id)
+    },
+    maxReferenceChars: 15000,
     allowScriptExecution: (skill) => skill.scope === 'builtin'
   })
 
@@ -140,15 +138,19 @@ export async function runAgentTask(
 
   const projectDataTools = createProjectDataTools()
 
-  const tools = [...skillTools, ...knowledgeTools, ...chapterTools, ...projectDataTools]
+  const knowledgeTask = task.task === 'reference-deep-analyze' || task.task === 'style-fingerprint-extract'
+  const tools = knowledgeTask
+    ? [...skillTools, ...knowledgeTools]
+    : [...skillTools, ...knowledgeTools, ...chapterTools, ...projectDataTools]
   const taskSignal = signal ?? new AbortController().signal
 
   logPrompt('AGENT_REQUEST', settings, { system: systemPrompt, user: prompt.user }, task.task, usedSkillIds)
   const requestStartedAt = Date.now()
   let totalUsage: AiRunUsage | undefined
+  let loopResult: RunAgentResult | undefined
 
   try {
-    const loopResult = await runAgent({
+    loopResult = await runAgent({
       settings,
       systemPrompt,
       userPrompt: prompt.user,
@@ -161,6 +163,14 @@ export async function runAgentTask(
     taskSignal.throwIfAborted()
     totalUsage = addAiRunUsage(totalUsage, loopResult.usage)
     logResponse('AGENT_REQUEST', settings, task.task, loopResult.finalText, Date.now() - requestStartedAt, { usedSkills: usedSkillIds })
+
+    const hasSummary = producedKnowledgeDocuments.some((doc) => doc.sourceType === 'reference-summary')
+    const chunks = producedKnowledgeDocuments.filter((doc) => doc.sourceType === 'reference-chunk').length
+    if (knowledgeTask && (!hasSummary || (task.task === 'reference-deep-analyze' && chunks < 3))) {
+      const failure = [...loopResult.toolCalls].reverse().find((call) => call.tool === 'knowledge_save_document' && call.status === 'error')
+      const expected = task.task === 'reference-deep-analyze' ? '拆书总纲和至少 3 份分项文档' : '风格指纹摘要文档'
+      throw new Error(`本次分析未生成完整的${expected}，未保存到知识中心。` + (failure?.error ?? '请确认模型支持并实际调用 knowledge_save_document。'))
+    }
 
     let rawText = loopResult.finalText
     let result: ReturnType<typeof handler.normalize>
@@ -233,6 +243,10 @@ export async function runAgentTask(
       knowledgeContext?.usedKnowledge ?? [], usedSkillIds,
       false, '', message
     )
+    if (loopResult) {
+      meta.toolCalls = loopResult.toolCalls
+      meta.agentIterations = loopResult.iterations
+    }
     throw Object.assign(new Error(message, { cause: error }), { aiRunMeta: meta })
   }
 }

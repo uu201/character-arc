@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { ConversationManager, initAssistantRuntimeSchema } from './conversation-manager.ts'
-import { StagedChangesStore } from './staged-changes-store.ts'
-import { configureRuntimeState, getSharedConversation, resetRuntimeState } from './state.ts'
+import '../test-module-resolution.mjs'
+const { ConversationManager, initAssistantRuntimeSchema } = await import('./conversation-manager.ts')
+const { StagedChangesStore } = await import('./staged-changes-store.ts')
+const { configureRuntimeState, getSharedConversation, resetRuntimeState } = await import('./state.ts')
 
 function createDatabase() {
   const db = new DatabaseSync(':memory:')

@@ -6,7 +6,7 @@ import type { AiTaskResult, ChapterAssistantResult } from '../shared-types'
  * 深度拆书 task。
  *
  * 不像 `reference-style-analysis` 单次产出一份 JSON，本 task 走 agent loop：
- *   1. 模型先用 skill_load("story-long-analyze") 拿拆书方法论
+ *   1. 自动模式下由 Agent 直接注入可用的 story-long-analyze 方法论
  *   2. 按需 skill_read_reference 拉阶段说明（stage1-golden-chapters.md / stage4-characters-settings.md）
  *   3. 对用户提供的参考小说原文逐维度拆解，每个维度（总纲 / 角色 / 故事线 / 场景）调一次
  *      knowledge_save_document 落库
@@ -38,10 +38,10 @@ const handler: TaskHandler = {
 
 ## 强制工作流程
 
-1. **优先调用** \`skill_load("story-long-analyze")\` 加载拆书方法论。如果返回错误说该 skill 不存在，
-   再 fallback 到你自己掌握的网文拆书框架。
-2. 按需 \`skill_read_reference("story-long-analyze", "references/stage1-golden-chapters.md")\` 等加载阶段说明。
-   不要一次性把所有 reference 都拉下来，只拉你接下来一步要用的。
+1. 遵循本轮已注入的拆书方法论。若未提供，使用通用网文拆书框架。
+2. ${input.injectedSkillIds?.includes('story-long-analyze')
+    ? '按需调用 skill_read_reference("story-long-analyze", "references/stage1-golden-chapters.md") 等读取当前阶段说明。'
+    : '根据原文确定各维度的拆解重点。'}
 3. 对当前任务给出的"参考小说原文"逐**维度**拆解。**每完成一个维度立即调用
    \`knowledge_save_document\` 落库**，不要堆到最后才一次性产出。
 
@@ -83,9 +83,7 @@ keywords 务必填 3-8 个（人物名、桥段类型、关键设定词等），
 
 ${sourceText || '（未提供原文文本——请告诉用户需要先提供原文。）'}
 
-## 项目当前启用 skills
-
-${skillsBlock || '（参考 system prompt 顶部的 skill 索引）'}
+${skillsBlock ? `## 当前技能\n\n${skillsBlock}` : ''}
 
 ## 行动指令
 

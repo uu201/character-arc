@@ -300,9 +300,10 @@ watch(
     </div>
     <div class="composer-caption">
       <span v-if="props.isEditing">正在编辑历史提问</span>
-      <span v-else-if="props.isStreaming">正在回答<template v-if="props.streamingCharCount"> · {{ props.streamingCharCount }} 字</template></span>
+      <span v-else-if="props.isCanceling">正在停止</span>
+      <span v-else-if="props.isStreaming && props.streamingCharCount">已输出 {{ props.streamingCharCount }} 字</span>
       <span v-else>修改会先进入暂存区，经你确认后写回</span>
-      <span class="keyboard-hint">Enter 发送 <span>·</span> Shift + Enter 换行</span>
+      <span v-if="!props.isStreaming" class="keyboard-hint">Enter 发送 <span>·</span> Shift + Enter 换行</span>
     </div>
   </div>
 </template>

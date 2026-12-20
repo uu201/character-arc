@@ -14,7 +14,7 @@
 import type { AiTaskName, AiTaskPayload, AppSettings } from '../shared-types'
 import type { AssistantSession, SurfaceDefinition, TurnSendRequest } from '@shared/assistant-runtime'
 import type { Tool } from '../agent/tools/types'
-import { buildSkillIndex } from '../agent/system-prompt'
+import { buildAgentSkillPlan } from '../agent/system-prompt'
 import { createChapterTools } from '../agent/tools/chapter-tools'
 import { createProjectDataTools } from '../agent/tools/project-data-tools'
 import { createKnowledgeTools } from '../agent/tools/knowledge-tools'
@@ -110,21 +110,20 @@ export function createExecutionPlanner(
     const matchedSkillDefs = selectedSkills
       .map((sel) => getSkillById(sel.id, projectId || undefined))
       .filter((skill): skill is SkillDefinition => Boolean(skill))
-    const skillPromptBlock = [
-      skillPolicy.mode === 'auto'
-        ? '## 本轮技能策略：自动\n\n候选仅为推荐，即使未预选出候选也可按需使用 skill_list 查找其他已启用且兼容的技能。执行前先用 skill_load 读取完整流程；不要使用用户本轮明确排除的技能，不要加载无关技能凑数。'
-        : '',
-      buildV2SkillPromptBlock(matchedSkillDefs, surface, skillPolicy.mode === 'only')
-    ].filter(Boolean).join('\n\n')
+    const allowed = resolveAllowedMatchers(surface)
+    const canLoad = isToolAllowed('skill_load', allowed)
+    const skillPlan = buildAgentSkillPlan(matchedSkillDefs, skillPolicy.mode, request.userMessage, canLoad)
     const skillEnabledOverrides = resolveSkillEnabledOverrides(skillTask, projectId)
 
     // 2. 拼 system prompt
     const systemPrompt = buildAssistantSystemPrompt({
       surface: routedSurface,
+      skillInteraction: skillPolicy.mode !== 'off' && canLoad &&
+        isToolAllowed('skill_workflow', allowed) && isToolAllowed('skill_ask_user', allowed),
       intentHint: request.intentHint,
       contextBlock: [
         `## Runtime v2 分批计划\n\n${runtimePlan.guidance}`,
-        skillPromptBlock,
+        skillPlan.prompt,
         contextBlock
       ].filter(Boolean).join('\n\n---\n\n')
     })
@@ -159,6 +158,7 @@ export function createExecutionPlanner(
       resolveSkillEnabled: (skill) => skillEnabledOverrides?.get(skill.id) ?? skill.enabled,
       // 自动模式允许在已启用、兼容技能中补选；only/off 仍按明确策略限制。
       allowSkillUse: (skill) => isSkillAllowedByPolicy(skill, skillPolicy, request.userMessage),
+      maxReferenceChars: 15000,
       // 只允许 builtin skill 跑脚本，跟旧路径一致
       allowScriptExecution: (skill) => skill.scope === 'builtin'
     })
@@ -248,14 +248,7 @@ export function createExecutionPlanner(
       runtimePlan,
       evidenceLedger,
       batchGoals: resolveBatchGoals(request.userMessage, getProjectView(snapshot, session.projectId)?.workspace),
-      skillPlan: {
-        mode: skillPolicy.mode,
-        items: matchedSkillDefs.map((skill) => ({
-          id: skill.id,
-          name: skill.name,
-          state: (skillPolicy.mode === 'only' || skill.manifest.required) ? 'injected' as const : 'candidate' as const
-        }))
-      }
+      skillPlan: { mode: skillPolicy.mode, items: skillPlan.items }
     }
   }
 }
@@ -264,48 +257,6 @@ function taskForSurface(surface: SurfaceDefinition): AiTaskName {
   return surface.id === 'chapter-panel' || surface.id === 'inline-selection'
     ? 'chapter-assistant'
     : 'global-assistant'
-}
-
-function stripSkillFrontmatter(content: string): string {
-  const match = content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/)
-  if (!match) return content
-  return content.slice(match[0].length)
-}
-
-function hasSkillToolAccess(surface: SurfaceDefinition): boolean {
-  const matchers = resolveAllowedMatchers(surface)
-  return isToolAllowed('skill_load', matchers)
-}
-
-function buildV2SkillPromptBlock(
-  skills: SkillDefinition[],
-  surface: SurfaceDefinition,
-  forceInject: boolean
-): string {
-  if (!skills.length) return ''
-
-  const requiredSkills = forceInject ? skills : skills.filter((skill) => skill.manifest.required)
-  const optionalSkills = forceInject ? [] : skills.filter((skill) => !skill.manifest.required)
-  const sections: string[] = []
-
-  if (requiredSkills.length > 0) {
-    sections.push([
-      forceInject
-        ? '## 本轮仅使用的 SKILLS（完整流程已直接注入，不得混用其他 Skill）'
-        : '## 强制生效的 SKILLS（已直接注入，无需调用 skill_load）',
-      '',
-      ...requiredSkills.map((skill) => {
-        const body = stripSkillFrontmatter(skill.content).trim()
-        return `### ${skill.name}\n${body}`
-      })
-    ].join('\n'))
-  }
-
-  if (optionalSkills.length > 0 && hasSkillToolAccess(surface)) {
-    sections.push(buildSkillIndex(optionalSkills))
-  }
-
-  return sections.filter(Boolean).join('\n\n')
 }
 
 function createV2SkillTask(params: {

@@ -10,21 +10,17 @@ import {
   CircleStop,
   CornerDownRight,
   Copy,
-  ClipboardCheck,
   FileText,
   GitFork,
   Image as ImageIcon,
-  Layers3,
   LoaderCircle,
   Maximize2,
   Pencil,
-  SearchCheck,
   Sparkles,
   SquareTerminal,
   Timer,
   TriangleAlert,
   Undo2,
-  UserRound,
   X
 } from 'lucide-vue-next'
 import type { AssistantMessageView, AssistantToolCallView } from '@/composables/useAssistant'
@@ -181,6 +177,8 @@ watch(
       message.assistantMessage.length,
       message.reasoning.length,
       message.flowBlocks.length,
+      message.streamingPhase,
+      message.activityText,
       message.toolCalls.map((tool) => `${tool.status}:${tool.resultPreview?.length ?? 0}`).join(','),
       message.status
     ].join(':')
@@ -256,9 +254,9 @@ function describeToolAction(t: AssistantToolCallView): string {
     case 'task_plan': return `整理批量任务清单（${Array.isArray(a.steps) ? a.steps.length : 0} 项）`
     case 'read_chapter': return a.chapter_id ? '读取指定章节内容' : '读取当前章节内容'
     case 'list_chapters': return '列出所有章节'
-    case 'search_project': return `全项目搜索：“${short(a.query ?? a.q)}”`
+    case 'search_project': return `搜索 ${short(Array.isArray(a.queries) ? a.queries.join('、') : a.query ?? a.q)}`
     case 'read_project_data': {
-      const dataLabel = projectDataLabel(a.entity_type)
+      const dataLabel = projectDataLabel(a.entity_type ?? '项目索引')
       if (a.doc_key) return `读取${dataLabel}：${workflowDocumentLabel(a.doc_key)}`
       if (a.entity_type === 'worldview' || a.entity_type === 'characters') return describeSettingRead(t)
       if (a.entity_id) return `精读${dataLabel}中的指定条目`
@@ -289,8 +287,10 @@ function describeToolAction(t: AssistantToolCallView): string {
     case 'stage_plot_thread': return `暂存剧情线索（${actionLabel(a.action)}）`
     case 'stage_workflow_document': return `暂存创作记忆（${workflowDocumentLabel(a.doc_key)}${a.operation ? ' · ' + actionLabel(a.operation) : ''}）`
     case 'skill_list': return '查看可用技能'
-    case 'skill_load': return '加载写作技能'
-    case 'skill_read_reference': return '读取写作技能参考资料'
+    case 'skill_load': return `加载技能 ${short(a.skill_id)}`
+    case 'skill_workflow': return `更新技能进度 · ${short(a.title ?? a.skill_id)}`
+    case 'skill_ask_user': return `等待选择 · ${short(a.step ?? a.skill_id)}`
+    case 'skill_read_reference': return `读取技能参考资料 · ${short(a.file)}`
     case 'skill_glob': return '浏览写作技能文件'
     case 'skill_run_script': return '执行写作技能分析'
     case 'knowledge_save_document': return `保存知识文档：${short(a.title)}`
@@ -305,12 +305,12 @@ function short(v: unknown, max = 40): string {
 }
 
 function describeSettingRead(t: AssistantToolCallView): string {
-  const title = short(t.args.entity_title)
+  const title = short(t.args.entity_title || t.resultPreview?.match(/^## (.+)$/m)?.[1])
   const label = t.args.entity_type === 'characters' ? '人物卡' : '世界观'
-  const target = title ? `【${title}】` : `指定${label}条目`
-  if (t.args.summary_only === true || (!t.args.entity_id && !title)) return `查看${label}摘要预览`
-  if (Number(t.args.content_offset) > 0) return `续读${target}`
-  return t.args.read_full === true ? `通读${target}` : `精读${target}`
+  if (!t.args.entity_id && !t.args.entity_title) return `查看${label}摘要`
+  const target = title ? `${label} · ${title}` : `指定${label}条目`
+  if (t.args.summary_only === true) return `查看${target}摘要`
+  return Number(t.args.content_offset) > 0 ? `续读${target}` : `读取${target}`
 }
 
 function knowledgeDocumentId(t: AssistantToolCallView): string | undefined {
@@ -323,27 +323,6 @@ function canOpenKnowledge(t: AssistantToolCallView): boolean {
   return t.toolName === 'knowledge_save_document' && t.status === 'ok'
 }
 
-function isEvidenceTool(name: string): boolean {
-  return name === 'search_project' ||
-    name === 'read_project_data' ||
-    name === 'read_chapter' ||
-    name === 'list_chapters'
-}
-
-function evidenceLabel(t: AssistantToolCallView): string {
-  if (t.toolName === 'search_project') return `搜索：${short(t.args.query ?? t.args.q, 28)}`
-  if (t.toolName === 'read_project_data') {
-    const dataLabel = projectDataLabel(t.args.entity_type ?? '项目索引')
-    if (t.args.doc_key) return `读取资料：${dataLabel} · ${workflowDocumentLabel(t.args.doc_key)}`
-    if (t.args.entity_type === 'worldview' || t.args.entity_type === 'characters') return describeSettingRead(t)
-    if (t.args.entity_id) return `精读资料：${dataLabel}中的指定条目`
-    if (t.args.summary_only === true) return `读取资料：${dataLabel}摘要`
-    return `读取资料：${dataLabel}`
-  }
-  if (t.toolName === 'read_chapter') return t.args.chapter_id ? '读取章节：指定章节' : '读取章节：当前章节'
-  if (t.toolName === 'list_chapters') return '章节列表'
-  return t.toolName
-}
 
 function toolStatusText(t: AssistantToolCallView, status: AssistantMessageView['status']): string {
   if (t.status === 'running') {
@@ -355,13 +334,15 @@ function toolStatusText(t: AssistantToolCallView, status: AssistantMessageView['
   if (t.toolName === 'read_project_data' && (t.args.entity_type === 'worldview' || t.args.entity_type === 'characters')) {
     const firstLine = t.resultPreview?.split('\n', 1)[0]
     const progress = firstLine?.match(/^(?:人物卡|世界观)读取进度｜(.+)$/)?.[1]
-    if (progress) return progress
+    if (progress) {
+      const full = progress.match(/^第 1–\d+ \/ (\d+) 字符，已读完全文$/)
+      return full ? `全文 ${full[1]} 字符` : progress
+    }
   }
   return '完成'
 }
 
 function messageStatusText(message: AssistantMessageView): string {
-  if (message.status === 'streaming') return message.activityText || '正在生成'
   if (message.status === 'canceled') return '已停止'
   if (message.status === 'error') return '生成失败'
   if (waitingForInput(message)) return '等待你的选择'
@@ -386,51 +367,79 @@ function skillStateText(state: AssistantMessageView['skillReceipt'][number]['sta
   return '候选'
 }
 
-function commandLabel(t: AssistantToolCallView): string {
-  return isEvidenceTool(t.toolName) ? evidenceLabel(t) : describeToolAction(t)
+const collapsedTurns = ref(new Set<string>())
+function toggleProcess(id: string): void {
+  if (!collapsedTurns.value.delete(id)) collapsedTurns.value.add(id)
 }
 
-function commandSummary(calls: AssistantToolCallView[], status: AssistantMessageView['status']): string {
-  const running = calls.filter((c) => c.status === 'running').length
-  const failed = calls.filter((c) => c.status === 'error').length
-  if (running > 0) {
-    if (status === 'canceled') return `${running} 条命令已停止`
-    if (status === 'error') return `${running} 条命令已中断`
-    return status === 'streaming' ? `正在运行 ${running} 条命令` : `${running} 条命令未完成`
-  }
-  if (failed > 0) return `已运行 ${calls.length} 条命令，${failed} 条失败`
-  return `已运行 ${calls.length} 条命令`
+function hasProcess(message: AssistantMessageView): boolean {
+  return message.flowBlocks.some((block) => block.kind !== 'assistant') ||
+    message.skillReceipt.length > 0 || message.workflowSteps.length > 0
 }
 
-function commandSectionLabel(calls: AssistantToolCallView[]): string {
-  if (calls.every((call) => isEvidenceTool(call.toolName))) return '读取上下文'
-  if (calls.some((call) => /audit|check|review/i.test(call.toolName))) return '审计检查'
-  if (calls.some((call) => call.toolName.startsWith('stage_'))) return '准备变更'
-  return '工具执行'
+function elapsedLabel(message: AssistantMessageView): string {
+  if (message.elapsedMs === undefined) return '执行过程'
+  const seconds = Math.floor(message.elapsedMs / 1000)
+  if (seconds < 1) return '用时不到 1 秒'
+  const minutes = Math.floor(seconds / 60)
+  return `用时 ${minutes ? minutes + ' 分钟 ' : ''}${seconds % 60} 秒`
 }
 
-function commandSectionIcon(calls: AssistantToolCallView[]) {
-  if (calls.every((call) => isEvidenceTool(call.toolName))) return SearchCheck
-  if (calls.some((call) => /audit|check|review/i.test(call.toolName))) return ClipboardCheck
+function commandLabel(call: AssistantToolCallView): string {
+  const action = describeToolAction(call)
+  if (call.status === 'error') return `执行失败 · ${action}`
+  if (call.status === 'running') return action
+  return action === call.toolName ? `已运行 ${action}` : `已${action}`
+}
+
+function commandIcon(call: AssistantToolCallView) {
+  if (call.status === 'error') return CircleAlert
+  if (call.toolName.startsWith('stage_')) return Pencil
+  if (call.toolName.startsWith('skill_')) return Sparkles
   return SquareTerminal
 }
 
-function shouldExpandCommands(calls: AssistantToolCallView[], status: AssistantMessageView['status']): boolean {
-  return calls.some((call) => call.status === 'error' || (status === 'streaming' && call.status === 'running'))
+function activeToolLabel(message: AssistantMessageView): string {
+  const active = message.toolCalls.filter((call) => call.status === 'running')
+  if (!active.length) return '正在处理'
+  const action = describeToolAction(active[0])
+  return active.length === 1 ? `正在${action}` : `正在${action}等 ${active.length} 项操作`
 }
 
-function isActiveReasoningBlock(message: AssistantMessageView, blockId: string): boolean {
-  return message.status === 'streaming'
-    && message.flowBlocks[message.flowBlocks.length - 1]?.id === blockId
+function commandSummary(message: AssistantMessageView): string {
+  const calls = message.toolCalls
+  const running = calls.filter((call) => call.status === 'running').length
+  if (isActiveSummary(message)) return activeToolLabel(message)
+  const failed = calls.filter((call) => call.status === 'error').length
+  const changes = message.stagedChangeIds.length
+  const parts: string[] = []
+  if (changes) parts.push(`暂存了 ${changes} 项变更`)
+  if (calls.length) parts.push(running ? `共 ${calls.length} 条命令` : `执行了 ${calls.length} 条命令`)
+  if (running && message.status !== 'streaming') parts.push(`${running} 条未完成`)
+  if (failed) parts.push(`${failed} 条失败`)
+  return parts.join('，')
 }
 
-function reasoningStatusText(message: AssistantMessageView, blockId: string): string {
-  if (isActiveReasoningBlock(message, blockId)) return '进行中'
-  if (message.flowBlocks.at(-1)?.id === blockId) {
-    if (message.status === 'canceled') return '已停止'
-    if (message.status === 'error') return '已中断'
-  }
-  return '已完成'
+const changesById = computed(() => new Map(props.stagedChanges.map((change) => [change.id, change])))
+function changeLabel(id: string): string {
+  const change = changesById.value.get(id)
+  if (!change) return '查看暂存变更'
+  const state = { pending: '已暂存', accepted: '已接受', committed: '已写回', rejected: '已忽略', stale: '待核对', streaming: '正在暂存' }
+  return `${state[change.status]} ${change.entityTitle || actionLabel(change.action)}`
+}
+
+function isThinking(message: AssistantMessageView): boolean {
+  return message.streamingPhase === 'reasoning' && message.flowBlocks.at(-1)?.kind === 'reasoning'
+}
+
+// 汇总行可能位于长回复上方。仅在它紧邻输出末尾时，用它直接显示当前动作。
+function isActiveSummary(message: AssistantMessageView): boolean {
+  return message.streamingPhase === 'tools' && message.flowBlocks.at(-1)?.kind === 'commands'
+}
+
+function showPendingActivity(message: AssistantMessageView): boolean {
+  return message.status === 'streaming' && !isActiveSummary(message)
+    && message.streamingPhase !== 'writing' && !isThinking(message)
 }
 
 const editingIndex = computed(() =>
@@ -597,9 +606,6 @@ const hasContent = computed(() => props.messages.length > 0)
 
       <template v-else>
       <div class="user-entry">
-        <div class="user-avatar">
-          <UserRound :size="14" :stroke-width="1.9" />
-        </div>
         <div class="user-content">
           <template v-if="selectionPromptParts(msg.userMessage)">
             <div class="user-instruction">{{ selectionPromptParts(msg.userMessage)?.instruction }}</div>
@@ -678,105 +684,95 @@ const hasContent = computed(() => props.messages.length > 0)
         </div>
       </div>
 
-      <div class="assistant-block">
-        <div class="assistant-head">
-          <span class="assistant-mark">
-            <Sparkles :size="12" :stroke-width="2" />
-          </span>
-          <span class="assistant-name">{{ props.assistantName ?? 'AI 助手' }}</span>
-          <time class="message-time assistant-time" :datetime="msg.createdAt">{{ formatMessageTime(msg.createdAt) }}</time>
-        </div>
+      <div class="assistant-block" :aria-label="props.assistantName ?? 'AI 助手'">
+        <button
+          v-if="msg.status !== 'streaming' && hasProcess(msg)"
+          class="process-toggle"
+          type="button"
+          :aria-expanded="!collapsedTurns.has(msg.turnId)"
+          :title="formatMessageTime(msg.createdAt)"
+          @click="toggleProcess(msg.turnId)"
+        >
+          {{ elapsedLabel(msg) }}
+          <ChevronRight class="disclosure-chevron" :size="15" aria-hidden="true" />
+        </button>
 
-      <template v-if="msg.flowBlocks.length > 0">
+        <details v-if="msg.skillReceipt.length || msg.workflowSteps.length"
+          v-show="!collapsedTurns.has(msg.turnId)" class="activity-group skill-group">
+          <summary class="activity-summary">
+            <Sparkles :size="15" />
+            <span>技能 {{ msg.skillReceipt.length }} 项<template v-if="msg.workflowSteps.length"> · {{ msg.workflowSteps.length }} 个步骤</template></span>
+            <ChevronRight class="disclosure-chevron" :size="15" />
+          </summary>
+          <div class="activity-list">
+            <div v-for="skill in msg.skillReceipt" :key="skill.id" class="activity-row">
+              <Sparkles :size="15" />
+              <span class="activity-title" :title="skill.id">{{ skill.name }}</span>
+              <span class="activity-meta">{{ skillStateText(skill.state) }}</span>
+            </div>
+            <div v-for="step in workflowRows(msg)" :key="step.skillId + ':' + step.id" class="activity-row">
+              <CheckCircle2 v-if="step.state === 'completed'" :size="15" />
+              <LoaderCircle v-else-if="step.state === 'running'" class="status-spinner" :size="15" />
+              <Timer v-else-if="step.state === 'waiting'" :size="15" />
+              <CornerDownRight v-else :size="15" />
+              <span class="step-text">{{ step.title }}<small v-if="step.summary">{{ step.summary }}</small></span>
+              <span class="activity-meta">{{ step.label }}</span>
+            </div>
+          </div>
+        </details>
+
         <template v-for="block in msg.flowBlocks" :key="block.id">
-          <details
-            v-if="block.kind === 'reasoning'"
-            class="message-section reasoning-section"
-            :open="isActiveReasoningBlock(msg, block.id)"
-          >
-            <summary class="section-summary">
-              <Brain :size="14" />
-              <span>分析过程</span>
-              <em>{{ reasoningStatusText(msg, block.id) }}</em>
+          <details v-if="block.kind === 'reasoning'" v-show="!collapsedTurns.has(msg.turnId)"
+            class="activity-group reasoning-section">
+            <summary class="activity-summary">
+              <Brain v-if="!isThinking(msg)" :size="16" />
+              <span :class="{ 'live-label': isThinking(msg) }">{{ isThinking(msg) ? '正在思考' : '分析过程' }}</span>
+              <ChevronRight class="disclosure-chevron" :size="15" />
             </summary>
-            <div class="section-body assistant-copy reasoning-copy markdown-body" v-html="renderMarkdown(block.content, `${msg.turnId}:${block.id}`)" />
+            <div class="activity-list reasoning-copy markdown-body" v-html="renderMarkdown(block.content, `${msg.turnId}:${block.id}`)" />
           </details>
 
-          <details
-            v-else-if="block.kind === 'commands'"
-            class="message-section command-block"
-            :open="shouldExpandCommands(block.commands, msg.status)"
-          >
-            <summary class="section-summary command-summary">
-              <component :is="commandSectionIcon(block.commands)" class="summary-icon" :size="15" :stroke-width="1.75" />
-              <span class="command-summary-copy">
-                <span class="command-summary-label">{{ commandSectionLabel(block.commands) }}</span>
-                <em>{{ commandSummary(block.commands, msg.status) }}</em>
-              </span>
-              <ChevronRight class="command-chevron" :size="13" aria-hidden="true" />
+          <details v-else-if="block.kind === 'commands'" v-show="!collapsedTurns.has(msg.turnId)"
+            class="activity-group command-block" :open="block.commands.some(item => item.status === 'error')">
+            <summary class="activity-summary">
+              <Pencil v-if="msg.stagedChangeIds.length" :size="16" />
+              <SquareTerminal v-else :size="16" />
+              <span :class="{ 'live-label': isActiveSummary(msg) }">{{ commandSummary(msg) }}</span>
+              <ChevronRight class="disclosure-chevron" :size="15" aria-hidden="true" />
             </summary>
-
-            <div class="command-details">
-              <div
-                v-for="item in block.commands"
-                :key="item.toolUseId"
-                class="command-item"
-                :class="item.status === 'running' && msg.status !== 'streaming' ? 'interrupted' : item.status"
-              >
-                <div class="command-item-head">
-                  <span class="command-state" />
-                  <span class="command-title">{{ commandLabel(item) }}</span>
-                  <span class="command-meta">
-                    {{ toolStatusText(item, msg.status) }}
-                  </span>
-                  <button
-                    v-if="canOpenKnowledge(item)"
-                    type="button"
-                    class="tool-open"
-                    @click.stop="emit('open-knowledge', knowledgeDocumentId(item))"
-                  >
-                    打开
-                  </button>
-                </div>
-                <details
-                  v-if="item.resultPreview"
-                  class="command-preview"
-                >
-                  <summary>查看返回内容</summary>
-                  <pre>{{ item.resultPreview }}</pre>
+            <div class="activity-list">
+              <div v-for="item in block.commands" :key="item.toolUseId" class="command-item" :class="item.status">
+                <details class="command-preview" :open="item.status === 'error'">
+                  <summary class="activity-row" :title="commandLabel(item)">
+                    <component :is="commandIcon(item)" :size="15" />
+                    <span class="activity-title">{{ commandLabel(item) }}</span>
+                    <span v-if="item.status === 'running' || (item.status === 'ok' && toolStatusText(item, msg.status) !== '完成')"
+                      class="activity-meta">{{ toolStatusText(item, msg.status) }}</span>
+                  </summary>
+                  <div class="result-content">
+                    <div>{{ item.toolName }}<template v-if="item.durationMs != null"> · {{ item.durationMs }} ms</template></div>
+                    <pre v-if="item.resultPreview">{{ item.resultPreview }}</pre>
+                  </div>
                 </details>
+                <button v-if="canOpenKnowledge(item)" type="button" class="tool-open"
+                  @click="emit('open-knowledge', knowledgeDocumentId(item))">打开</button>
               </div>
+              <button v-for="id in msg.stagedChangeIds" :key="id" class="activity-row change-link" type="button"
+                :title="changeLabel(id)" @click="emit('open-staged')">
+                <Pencil :size="15" />
+                <span class="activity-title">{{ changeLabel(id) }}</span>
+              </button>
             </div>
           </details>
 
-          <button
-            v-else-if="block.kind === 'staged'"
-            type="button"
-            class="staged-block"
-            @click="emit('open-staged')"
-          >
-            <span class="staged-icon"><Layers3 :size="15" /></span>
-            <span class="staged-copy">
-              <strong>已生成 {{ block.changeIds.length }} 项暂存变更</strong>
-              <small>正文或项目数据尚未写回，等待你的确认</small>
-            </span>
-            <ChevronRight :size="15" />
-          </button>
-
-          <section
-            v-else
-            class="assistant-reply assistant-copy markdown-body"
-            aria-label="助手回复"
-          >
+          <section v-else v-show="!collapsedTurns.has(msg.turnId) || block.id === msg.flowBlocks.at(-1)?.id"
+            class="assistant-reply assistant-copy markdown-body" aria-label="助手回复">
             <div v-html="renderMarkdown(block.content, `${msg.turnId}:${block.id}`)" />
-            <span v-if="msg.status === 'streaming' && block.id === msg.flowBlocks[msg.flowBlocks.length - 1]?.id" class="cursor">▍</span>
           </section>
         </template>
-      </template>
-      <div v-else-if="msg.status === 'streaming'" class="assistant-copy thinking-copy">
-        <span class="thinking-dots"><i /><i /><i /></span>
-        正在分析你的问题，并按需读取项目上下文。
-      </div>
+        <div v-if="showPendingActivity(msg)" class="pending-activity" role="status">
+          <span class="live-label">{{ msg.streamingPhase === 'tools' ? activeToolLabel(msg) : msg.activityText || '正在思考' }}</span>
+        </div>
       </div>
 
       <div v-if="msg.error" class="error-block">
@@ -787,37 +783,14 @@ const hasContent = computed(() => props.messages.length > 0)
         </div>
       </div>
 
-      <ol v-if="msg.workflowSteps.length" class="skill-workflow" aria-label="技能执行步骤">
-        <li v-for="step in workflowRows(msg)" :key="step.skillId + ':' + step.id" :class="step.state">
-          <CheckCircle2 v-if="step.state === 'completed'" :size="14" aria-hidden="true" />
-          <LoaderCircle v-else-if="step.state === 'running'" class="status-spinner" :size="14" aria-hidden="true" />
-          <Timer v-else-if="step.state === 'waiting'" :size="14" aria-hidden="true" />
-          <CornerDownRight v-else :size="14" aria-hidden="true" />
-          <div><strong>{{ step.title }}</strong><small v-if="step.summary">{{ step.summary }}</small></div>
-          <span class="workflow-state">{{ step.label }}</span>
-        </li>
-      </ol>
       <AssistantUserInput v-if="msg.userInput" :key="msg.userInput.request.id" :request="msg.userInput.request"
         :answers="msg.userInput.answers" :disabled="isStreaming || msg.status !== 'done' || msg.turnId !== messages[messages.length - 1]?.turnId"
         @submit="(answers) => emit('answer-input', { turnId: msg.turnId, requestId: msg.userInput!.request.id, answers })" />
 
-      <div class="assistant-status-line">
-        <span class="assistant-state" :class="waitingForInput(msg) ? 'waiting' : msg.status" role="status" :title="messageStatusText(msg)">
-          <LoaderCircle v-if="msg.status === 'streaming'" class="status-spinner" :size="12" aria-hidden="true" />
-          <Timer v-else-if="waitingForInput(msg)" :size="12" aria-hidden="true" />
-          <CheckCircle2 v-else-if="msg.status === 'done'" :size="12" aria-hidden="true" />
-          <CircleStop v-else-if="msg.status === 'canceled'" :size="12" aria-hidden="true" />
-          <CircleAlert v-else :size="12" aria-hidden="true" />
-          <span>{{ messageStatusText(msg) }}</span>
-        </span>
-      </div>
-
-      <div v-if="msg.skillMode === 'off' || msg.skillReceipt.length > 0" class="skill-receipt">
-        <Sparkles :size="13" />
-        <span>{{ msg.skillMode === 'off' ? '本轮未使用 Skill' : '本轮技能' }}</span>
-        <em v-for="skill in msg.skillReceipt" :key="skill.id">
-          {{ skill.name }}（{{ skillStateText(skill.state) }}）
-        </em>
+      <div v-if="msg.status === 'canceled' || waitingForInput(msg)" class="assistant-state" role="status">
+        <Timer v-if="waitingForInput(msg)" :size="15" />
+        <CircleStop v-else :size="15" />
+        {{ messageStatusText(msg) }}
       </div>
 
       <div v-if="msg.resumable && msg.status === 'done'" class="continue-line">
@@ -871,38 +844,6 @@ const hasContent = computed(() => props.messages.length > 0)
 </template>
 
 <style scoped>
-.skill-workflow {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  border-block-start: 1px solid var(--arc-border);
-}
-.skill-workflow li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 9px;
-  align-items: start;
-  padding: 9px 0;
-  font-size: 12px;
-  color: var(--arc-text-secondary);
-}
-.skill-workflow li + li { border-block-start: 1px solid var(--arc-border); }
-.skill-workflow li > svg { margin-block-start: 3px; }
-.skill-workflow li.completed > svg,
-.skill-workflow li.completed .workflow-state { color: var(--arc-success, #4f7f78); }
-.skill-workflow li.running > svg,
-.skill-workflow li.running .workflow-state,
-.skill-workflow li.waiting .workflow-state { color: var(--arc-primary); }
-.skill-workflow strong { font-weight: 600; color: var(--arc-text-primary); overflow-wrap: anywhere; }
-.skill-workflow small { display: block; margin-top: 3px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-.workflow-state {
-  padding: 1px 7px;
-  border-radius: 4px;
-  background: var(--arc-bg-weak);
-  font-size: 11px;
-  line-height: 1.6;
-  white-space: nowrap;
-}
 .messages-viewport {
   container: assistant-messages / inline-size;
   display: flex;
@@ -993,7 +934,7 @@ const hasContent = computed(() => props.messages.length > 0)
   color: var(--arc-text-hint);
 }
 .turn-entry {
-  width: min(100%, 760px);
+  width: min(100%, 840px);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1202,24 +1143,11 @@ const hasContent = computed(() => props.messages.length > 0)
   background: var(--arc-primary);
   color: var(--assistant-action-fg, var(--arc-bg-surface));
 }
-.user-avatar {
-  display: none;
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: var(--arc-bg-surface);
-  border: 1px solid var(--arc-border-strong);
-  color: var(--arc-text-secondary);
-  transform: translateY(1px);
-}
 .user-content,
 .assistant-copy {
   color: var(--arc-text-primary);
-  font-size: 14px;
-  line-height: 1.85;
+  font-size: 15px;
+  line-height: 1.75;
   word-break: break-word;
 }
 .user-content {
@@ -1395,58 +1323,17 @@ const hasContent = computed(() => props.messages.length > 0)
   white-space: pre-wrap;
 }
 .assistant-block {
+  --activity-text: color-mix(in srgb, var(--arc-text-primary) 56%, var(--arc-bg-surface));
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  align-items: stretch;
+  gap: 16px;
   min-width: 0;
-}
-.message-section {
-  min-width: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  overflow: hidden;
-}
-.section-summary {
-  min-height: 30px;
-  padding: 3px 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  color: var(--arc-text-secondary);
-  cursor: pointer;
-  list-style: none;
-  font-size: 12px;
-  font-weight: 400;
-}
-.section-summary:focus-visible {
-  outline: 2px solid var(--arc-primary);
-  outline-offset: -2px;
-}
-.section-summary::-webkit-details-marker { display: none; }
-.section-summary::marker { content: ''; }
-.section-summary em {
-  color: var(--arc-text-hint);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-style: normal;
-  font-weight: 400;
-}
-.section-body {
-  min-width: 0;
-  padding: 11px 12px 13px;
-  border-top: 1px solid var(--arc-border);
+  font-size: 14px;
+  line-height: 1.6;
 }
 .assistant-reply {
   min-width: 0;
-  margin-block: 2px 4px;
-  padding: 12px clamp(10px, 2.2cqi, 20px) 13px;
-  border-inline-start: 2px solid color-mix(in srgb, var(--arc-primary) 58%, var(--arc-border));
-  background: color-mix(in srgb, var(--arc-bg-weak) 55%, transparent);
-  border-radius: 0 8px 8px 0;
-  font-size: 14px;
-  line-height: 1.85;
   overflow-wrap: anywhere;
 }
 .assistant-reply :deep(div > :first-child) {
@@ -1455,73 +1342,12 @@ const hasContent = computed(() => props.messages.length > 0)
 .assistant-reply :deep(div > :last-child) {
   margin-block-end: 0;
 }
-.assistant-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 18px;
-  margin-bottom: 0;
-}
-.assistant-mark {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  background: var(--arc-primary-soft);
-  color: var(--arc-primary);
-}
-.assistant-name {
-  color: var(--arc-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.assistant-time {
-  margin-left: auto;
-  opacity: 0;
-  transition: opacity .15s;
-}
-.assistant-status-line {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  padding: 2px 0 0;
-}
 .assistant-state {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
   color: var(--arc-text-secondary);
-  font-size: 11px;
-  line-height: 1.7;
-}
-.assistant-state svg {
-  flex: 0 0 auto;
-  margin-top: 3px;
-}
-.assistant-state > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.assistant-state.streaming,
-.assistant-state.waiting {
-  color: var(--arc-primary);
-}
-.assistant-state.done {
-  color: var(--arc-text-hint);
-}
-.assistant-state.done svg {
-  color: var(--arc-text-hint);
-}
-.assistant-state.error {
-  color: var(--arc-danger, var(--v2-danger));
+  font-size: 13px;
 }
 .status-spinner {
   animation: status-spin 1s linear infinite;
@@ -1529,28 +1355,33 @@ const hasContent = computed(() => props.messages.length > 0)
 @keyframes status-spin {
   to { transform: rotate(360deg); }
 }
-.thinking-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--arc-text-secondary);
+.pending-activity {
+  align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  overflow-wrap: anywhere;
+  color: var(--activity-text);
 }
-.thinking-dots {
-  display: inline-flex;
-  gap: 3px;
+.live-label {
+  display: inline-block;
+  color: var(--activity-text);
 }
-.thinking-dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--arc-text-hint);
-  animation: thinking-bounce 1.3s ease-in-out infinite;
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .live-label {
+      background-image: linear-gradient(105deg,
+        var(--activity-text) 34%, var(--arc-text-primary) 49%, var(--activity-text) 64%);
+      background-size: 270% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: activity-sweep 2.2s linear infinite;
+    }
+  }
 }
-.thinking-dots i:nth-child(2) { animation-delay: 0.18s; }
-.thinking-dots i:nth-child(3) { animation-delay: 0.36s; }
-@keyframes thinking-bounce {
-  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
-  30% { opacity: 1; transform: translateY(-2px); }
+@keyframes activity-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
 }
 .reasoning-copy {
   color: var(--arc-text-secondary);
@@ -1660,230 +1491,108 @@ const hasContent = computed(() => props.messages.length > 0)
 .assistant-reply :deep(th) { background: var(--arc-bg-weak); color: var(--arc-text-primary); text-align: start; }
 .assistant-reply :deep(td) { background: var(--arc-bg-surface); }
 .assistant-reply :deep(:is(th, td)) { padding: 6px 10px; vertical-align: top; }
-.cursor {
-  display: inline-block;
-  animation: blink 1s steps(2) infinite;
-  color: var(--arc-primary);
-  margin-left: 2px;
-}
-@keyframes blink {
-  50% { opacity: 0; }
-}
-@keyframes pulse {
-  50% { opacity: 0.35; }
-}
-.command-block {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  transition: border-color .15s ease, background .15s ease;
-}
-.command-block > .command-summary {
-  width: 100%;
-  min-height: 28px;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: 9px;
-  user-select: none;
-}
-.command-summary-copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
+.activity-group, .command-preview {
   min-width: 0;
-  line-height: 1.6;
+  color: var(--activity-text);
 }
-.command-summary-label {
-  font-weight: 500;
-  white-space: nowrap;
-}
-.command-summary-copy em {
-  grid-column: auto;
-  color: color-mix(in srgb, var(--arc-text-secondary) 85%, var(--arc-bg-surface));
-  font-size: 11px;
-}
-.command-chevron {
-  flex-shrink: 0;
-  color: var(--arc-text-secondary);
-  transition: transform .15s ease;
-}
-.command-block:hover {
-  background: var(--assistant-subtle, var(--arc-bg-weak));
-}
-.command-summary::-webkit-details-marker,
-.command-preview summary::-webkit-details-marker {
-  display: none;
-}
-.command-summary::marker,
-.command-preview summary::marker {
-  content: '';
-}
-.command-block[open] {
-  width: 100%;
-  border-color: var(--assistant-border, var(--arc-border));
-  background: var(--assistant-subtle, var(--arc-bg-weak));
-}
-.command-block[open] > .command-summary {
-  color: var(--arc-text-primary);
-}
-.command-block[open] > .command-summary .command-chevron {
-  transform: rotate(90deg);
-}
-.summary-icon {
-  flex: 0 0 auto;
-  color: currentColor;
-}
-.command-details {
-  margin: 3px 12px 12px 15px;
-  padding: 2px 0 2px 14px;
-  border-top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-left: 1px solid var(--assistant-border, var(--arc-border));
-  background: transparent;
-}
-.staged-block {
-  width: 100%;
-  min-height: 54px;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 11px;
-  border: 1px solid color-mix(in srgb, var(--arc-warning) 32%, var(--arc-border));
-  border-radius: 10px;
-  background: var(--assistant-subtle, var(--arc-bg-weak));
-  color: var(--arc-text-secondary);
-  text-align: left;
+.activity-group summary {
   cursor: pointer;
-  border-color: var(--assistant-border, var(--arc-border));
-  box-shadow: none;
-}
-.staged-block:hover {
-  border-color: var(--arc-warning);
-  background: color-mix(in srgb, var(--arc-warning) 8%, var(--arc-bg-surface));
-}
-.staged-icon {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--arc-warning) 13%, var(--arc-bg-surface));
-  color: var(--arc-warning);
-}
-.staged-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.staged-copy strong {
-  color: var(--arc-text-primary);
-  font-size: 12.5px;
-}
-.staged-copy small {
-  color: var(--arc-text-hint);
-  font-size: 11px;
-}
-.command-item {
-  min-width: 0;
-  color: var(--arc-text-secondary);
-  font-size: 12.5px;
-  line-height: 1.5;
-  padding: 7px 0;
-  border-bottom: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.command-item-head {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto auto;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.command-state {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--arc-text-hint);
-  transform: translateY(-1px);
-}
-.command-item.ok .command-state {
-  background: var(--arc-primary);
-}
-.command-item.error .command-state {
-  background: var(--v2-danger);
-}
-.command-item.running .command-state {
-  background: var(--v2-warn);
-  animation: pulse 1.4s ease-in-out infinite;
-}
-.command-title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--arc-text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.command-meta {
-  color: var(--arc-text-hint);
-  font-family: inherit;
-  font-size: 11px;
-  white-space: nowrap;
-}
-.tool-open {
-  border: 0;
-  background: transparent;
-  color: var(--arc-primary);
-  cursor: pointer;
-  font-size: 12px;
-  padding: 0;
-}
-.tool-open:hover,
-.resume-btn:hover {
-  text-decoration: underline;
-}
-.command-preview {
-  margin: 6px 0 0 16px;
-}
-.command-preview summary {
-  width: fit-content;
-  color: var(--arc-text-hint);
-  cursor: pointer;
-  font-size: 12px;
   list-style: none;
 }
-.command-preview pre {
-  margin: 7px 0 0;
-  max-height: 220px;
+.activity-group summary::-webkit-details-marker { display: none; }
+.process-toggle, .change-link, .tool-open {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+.process-toggle, .activity-summary, .activity-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+}
+.process-toggle, .activity-summary {
+  align-self: flex-start;
+  width: fit-content;
+  color: var(--activity-text);
+  user-select: none;
+}
+.activity-summary > span { overflow-wrap: anywhere; }
+.assistant-block :is(button, summary):focus-visible {
+  outline: 2px solid var(--arc-text-secondary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.assistant-block :is(button, summary):hover { color: var(--arc-text-primary); }
+.assistant-block :deep(svg) { flex: 0 0 auto; stroke-width: 1.65; }
+.disclosure-chevron {
+  margin-left: -5px;
+  transition: transform .15s ease;
+}
+.activity-group[open] > .activity-summary .disclosure-chevron,
+.process-toggle[aria-expanded="true"] .disclosure-chevron { transform: rotate(90deg); }
+.activity-list {
+  margin: 10px 0 0 8px;
+  padding-left: 16px;
+  border-left: 1px solid var(--assistant-border, var(--arc-border));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 10px;
+}
+.command-item {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.command-preview { flex: 1; }
+.activity-title, .activity-meta {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.activity-meta {
+  font-size: .9em;
+  max-width: 49%;
+  flex-shrink: 1;
+}
+.activity-title { flex: 0 1 auto; }
+.activity-row .step-text { min-width: 0; overflow-wrap: anywhere; }
+.step-text small { display: block; white-space: pre-wrap; }
+.command-item.error .command-preview { color: var(--v2-danger, var(--arc-danger)); }
+.change-link .activity-title, .tool-open {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.tool-open { flex: none; }
+.result-content {
+  margin: 6px 0 2px 24px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.result-content pre {
+  max-height: 15em;
   overflow: auto;
-  padding: 8px 10px;
-  border-left: 2px solid var(--arc-border);
-  background: var(--arc-bg-weak);
+  margin: 4px 0 0;
+  font: inherit;
   color: var(--arc-text-secondary);
-  font-family: var(--v2-mono);
-  font-size: 11.5px;
-  line-height: 1.62;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .error-block {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
   gap: 9px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--v2-danger) 30%, var(--arc-border));
-  border-radius: 6px;
-  background: var(--v2-danger-soft);
-  color: var(--v2-danger);
-  font-size: 13px;
+  align-items: baseline;
+  color: var(--v2-danger, var(--arc-danger));
+  font-size: 14px;
 }
 .error-title {
   color: var(--v2-danger);
@@ -1918,27 +1627,6 @@ const hasContent = computed(() => props.messages.length > 0)
   font-size: 13px;
   font-weight: 600;
   padding: 0;
-}
-.skill-receipt {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  color: var(--arc-text-hint);
-  font-size: 10.5px;
-}
-.skill-receipt > span {
-  color: var(--arc-text-secondary);
-  font-weight: 600;
-}
-.skill-receipt em {
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--assistant-subtle, var(--arc-bg-weak));
-  color: var(--arc-text-secondary);
-  font-style: normal;
-  font-size: 10.5px;
-  border: 0;
 }
 
 :global(.assistant-image-preview.n-card) {
@@ -2059,59 +1747,16 @@ const hasContent = computed(() => props.messages.length > 0)
     font-size: 14px;
     line-height: 1.72;
   }
-  .command-details {
-    padding: 9px 10px 11px;
-  }
-  .section-summary {
-    grid-template-columns: auto minmax(0, 1fr);
-    padding: 4px 0;
-    row-gap: 2px;
-  }
-  .section-summary em {
-    grid-column: 2;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .command-item-head {
-    grid-template-columns: 8px minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 5px 7px;
-  }
-  .command-title {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .command-meta {
-    grid-column: 3;
-    grid-row: 1;
-  }
-  .tool-open {
-    grid-column: 2;
-    justify-self: start;
-  }
-  .assistant-head {
-    display: flex;
-    grid-template-columns: 20px minmax(0, 1fr) auto;
-    gap: 8px;
-  }
-  .assistant-name {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .assistant-time {
-    grid-column: 2 / -1;
-    margin-left: auto;
-  }
+  .assistant-block { font-size: 13px; gap: 13px; }
+  .activity-list { padding-left: 12px; margin-left: 7px; gap: 8px; }
+  .activity-row { gap: 7px; }
+  .activity-row .activity-meta { max-width: 38%; }
   .user-entry {
     display: flex;
     grid-template-columns: 26px minmax(0, 1fr);
     gap: 6px;
     flex-wrap: wrap;
     justify-content: flex-end;
-  }
-  .user-avatar {
-    grid-column: 1;
-    grid-row: 1;
   }
   .user-content {
     grid-column: 2;
@@ -2147,9 +1792,6 @@ const hasContent = computed(() => props.messages.length > 0)
   .document-thumbnail {
     height: 104px;
   }
-  .staged-copy {
-    overflow-wrap: anywhere;
-  }
   .turn-editor-head em,
   .turn-editor-foot > span {
     display: none;
@@ -2172,13 +1814,9 @@ const hasContent = computed(() => props.messages.length > 0)
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .status-spinner,
-  .thinking-dots i,
-  .command-item.running .command-state,
-  .cursor {
+  .status-spinner {
     animation: none;
   }
 }
 
-.assistant-block:hover .assistant-time { opacity: 1; }
 </style>

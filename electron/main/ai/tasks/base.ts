@@ -11,6 +11,8 @@ export type PromptBuildInput = {
   context: Record<string, unknown>
   /** 本次选中的 skill 列表 */
   skills: SkillSelection[]
+  /** Agent 已在系统提示中提供完整正文的技能。 */
+  injectedSkillIds?: readonly string[]
   /** 可选的知识库检索结果 */
   knowledgeContext?: AiTaskKnowledgeContext
   /** 由 capability 模块组装的前置提示词对 */

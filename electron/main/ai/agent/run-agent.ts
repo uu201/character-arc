@@ -159,10 +159,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
         const execution = (async () => {
           params.ctx.signal.throwIfAborted()
           const result = await t.handler(args, params.ctx)
-          if (result.isError) {
-            toolObservations.push({ tool: t.definition.name, args, content: `工具执行失败：${result.content}` })
-            throw new Error(result.content)
-          }
+          if (result.isError) throw new Error(result.content)
           toolObservations.push({ tool: t.definition.name, args, content: result.content })
           return result
         })()
@@ -174,6 +171,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
         } catch (error) {
           // 失败不是有效证据，允许模型修正参数或再次尝试。
           if (fingerprint !== undefined) seenToolResults.delete(fingerprint)
+          toolObservations.push({ tool: t.definition.name, args, content: `工具执行失败：${error instanceof Error ? error.message : String(error)}` })
           throw error
         }
       }
@@ -334,6 +332,8 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
   if (params.shouldStop?.()) {
     return { finalText: fullText, toolCalls, iterations: stepCount, usage }
   }
+  // 工具前的进度说明已通过流事件展示，不应拼进最终正文或结构化输出。
+  if (toolCalls.length > 0) fullText = finalStepHasToolCalls ? '' : finalStepText
   // 部分中转站在带 tools 时会返回工具结果和 output tokens，却丢失最终 text delta，
   // 且 finishReason 不一定是 tool-calls。最后一步仍在调工具或没有正文时，就禁用工具收尾。
   // 收尾只传纯文本工具结果，避免再次触发 Responses / Chat 工具消息转换兼容问题。
@@ -345,9 +345,9 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
     aborted: params.ctx.signal.aborted
   })) {
     const synthesis = await synthesizeFinalAnswer(params, toolObservations, (delta) => {
-      fullText += delta
       params.handlers.onTextDelta(delta)
     })
+    fullText = stripReasoningMarkup(synthesis.text)
     usage = mergeUsage(usage, synthesis.usage) ?? usage
   }
 

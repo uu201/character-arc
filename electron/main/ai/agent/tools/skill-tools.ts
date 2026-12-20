@@ -9,6 +9,7 @@ import type { Tool, ToolHandlerResult } from './types'
 export type SkillToolFactoryOptions = {
   /** 按 id 查 skill。projectId 已经被 orchestrator 注入，这里只接受 id。 */
   resolveSkill: (id: string) => SkillDefinition | undefined
+  onSkillLoaded?: (skill: SkillDefinition) => void
   /** 列出当前项目可见的所有 skill（内置 + 项目扩展）。 */
   listSkills?: () => SkillDefinition[]
   /** 解析当前项目下 skill 是否启用；未提供时使用 skill 自身默认 enabled。 */
@@ -174,7 +175,9 @@ export function createSkillTools(opts: SkillToolFactoryOptions): Tool[] {
         const skillId = requireString(input, 'skill_id')
         const result = resolveSkillOrError(skillId)
         if ('error' in result) return err(result.error)
-        return { content: result.content, loadedSkill: { id: result.id, name: result.name } }
+        opts.onSkillLoaded?.(result)
+        const content = skillId === result.id ? result.content : `skill_id: ${result.id}\n${result.content}`
+        return { content, loadedSkill: { id: result.id, name: result.name } }
       } catch (error) {
         return err(error instanceof Error ? error.message : String(error))
       }
@@ -196,7 +199,7 @@ export function createSkillTools(opts: SkillToolFactoryOptions): Tool[] {
           },
           content_limit: {
             type: 'integer',
-            description: '可选。长参考文件单次读取字符数；默认使用工具上限或 15000，最高 30000。'
+            description: `可选。长参考文件单次读取字符数，最高 ${maxReferenceChars || 30000}。按 Next content_offset 继续读取。`
           }
         },
         required: ['skill_id', 'file']

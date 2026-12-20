@@ -73,11 +73,8 @@ export type AssistantMessageBlock =
       kind: 'commands'
       commands: AssistantToolCallView[]
     }
-  | {
-      id: string
-      kind: 'staged'
-      changeIds: string[]
-    }
+
+type TimedEvent = TurnEvent & { recordedAt?: string }
 
 export interface AssistantMessageView {
   turnId: string
@@ -96,11 +93,13 @@ export interface AssistantMessageView {
   status: 'streaming' | 'done' | 'canceled' | 'error'
   error?: string
   activityText?: string
+  streamingPhase?: 'waiting' | 'reasoning' | 'tools' | 'writing'
   skillReceipt: SkillExecutionReceiptItem[]
   skillMode?: SkillUseMode
   userInput?: { request: SkillUserInputRequest; answers?: Record<string, string> }
   workflowSteps: SkillWorkflowStep[]
   createdAt: string
+  elapsedMs?: number
 }
 
 // ============================================================================
@@ -211,7 +210,7 @@ export function useAssistant(options: UseAssistantOptions) {
   // === Turn 序列 + 事件流 ===
   const turns = shallowRef<AssistantTurn[]>([])
   // 每个 turn 累积的事件；用于 replay 和消息 view 计算
-  const eventsByTurn = shallowRef<Map<string, TurnEvent[]>>(new Map())
+  const eventsByTurn = shallowRef<Map<string, TimedEvent[]>>(new Map())
   const hasMoreTurns = ref(false)
   const isLoadingMoreTurns = ref(false)
 
@@ -319,6 +318,7 @@ export function useAssistant(options: UseAssistantOptions) {
 
   /** 从事件序列中折叠出 assistant 文本、reasoning、工具调用。 */
   function foldTurnEvents(events: TurnEvent[]): {
+    phase: NonNullable<AssistantMessageView['streamingPhase']>
     assistantMessage: string
     reasoning: string
     toolCalls: AssistantToolCallView[]
@@ -335,87 +335,82 @@ export function useAssistant(options: UseAssistantOptions) {
     let assistantMessage = ''
     let reasoning = ''
     const toolCalls: AssistantToolCallView[] = []
-    const flowBlocks: AssistantMessageBlock[] = []
+    let flowBlocks: AssistantMessageBlock[] = []
     const toolById = new Map<string, AssistantToolCallView>()
     const stagedChangeIds: string[] = []
     let resumable: AssistantMessageView['resumable']
     let finalError: string | undefined
     let activityText: string | undefined
+    let phase: NonNullable<AssistantMessageView['streamingPhase']> = 'waiting'
     let skillReceipt: SkillExecutionReceiptItem[] = []
     let skillMode: SkillUseMode | undefined
     let userInput: AssistantMessageView['userInput']
     const workflowSteps = new Map<string, SkillWorkflowStep>()
-    let forceNewCommandBlock = false
+    const reasoningBlock = { id: 'reasoning', kind: 'reasoning' as const, content: '' }
+    let lastTextKind: 'assistant' | 'reasoning' | undefined
 
-    function appendTextBlock(kind: 'reasoning' | 'assistant', seq: number, delta: string): void {
-      forceNewCommandBlock = false
-      const last = flowBlocks[flowBlocks.length - 1]
-      if (last?.kind === kind) {
+    // 一个轮次只创建一个工具列表，结果到达后原位更新，保留调用的先后顺序。
+    function ensureCommandBlock(seq: number): void {
+      lastTextKind = undefined
+      if (!toolCalls.length && !stagedChangeIds.length) {
+        flowBlocks.push({ id: `commands-${seq}`, kind: 'commands', commands: toolCalls })
+      }
+    }
+
+    function appendAnswer(seq: number, delta: string): void {
+      const last = flowBlocks.at(-1)
+      const canAppend = lastTextKind === 'assistant' && last?.kind === 'assistant'
+      lastTextKind = 'assistant'
+      if (canAppend) {
         last.content += delta
         return
       }
-      flowBlocks.push({
-        id: `${kind}-${seq}`,
-        kind,
-        content: delta
-      })
-    }
-
-    function appendCommand(call: AssistantToolCallView, seq: number): void {
-      const last = flowBlocks[flowBlocks.length - 1]
-      if (last?.kind === 'commands' && !forceNewCommandBlock) {
-        last.commands.push(call)
-        forceNewCommandBlock = false
-        return
-      }
-      flowBlocks.push({
-        id: `commands-${seq}`,
-        kind: 'commands',
-        commands: [call]
-      })
-      forceNewCommandBlock = false
-    }
-
-    function appendStaged(changeId: string, seq: number): void {
-      const last = flowBlocks[flowBlocks.length - 1]
-      if (last?.kind === 'staged') {
-        if (!last.changeIds.includes(changeId)) last.changeIds.push(changeId)
-        return
-      }
-      flowBlocks.push({ id: `staged-${seq}`, kind: 'staged', changeIds: [changeId] })
+      flowBlocks.push({ id: `assistant-${seq}`, kind: 'assistant', content: delta })
     }
 
     function normalizeActivity(message: string): string {
       const normalized = message.trim()
-      if (/整理最终答案/.test(normalized)) return '整理回复'
-      if (/第\s*\d+\s*轮推理/.test(normalized)) return '核对资料与工具结果'
-      if (/思考|分析/.test(normalized)) return '分析请求'
-      return normalized.replace(/[.。…]+$/, '') || '处理中'
+      if (/整理最终答案/.test(normalized)) return '正在整理回答'
+      if (/思考|^第\s*\d+\s*轮推理|^Codex CLI 第/.test(normalized)) return '正在思考'
+      return normalized.replace(/[.。…]+$/, '') || '正在思考'
     }
 
     for (const evt of events) {
       switch (evt.kind) {
         case 'chunk':
+          if (!evt.delta) break
+          phase = 'writing'
+          activityText = undefined
           assistantMessage += evt.delta
-          appendTextBlock('assistant', evt.seq, evt.delta)
+          appendAnswer(evt.seq, evt.delta)
           break
         case 'reasoning':
+          if (!evt.delta) break
+          phase = 'reasoning'
+          activityText = '正在思考'
+          if (!reasoning) flowBlocks.push(reasoningBlock)
+          if (reasoning && lastTextKind !== 'reasoning') reasoning += '\n\n'
           reasoning += evt.delta
-          appendTextBlock('reasoning', evt.seq, evt.delta)
+          reasoningBlock.content = reasoning
+          lastTextKind = 'reasoning'
           break
         case 'tool_use_start': {
+          phase = 'tools'
+          activityText = undefined
           const call: AssistantToolCallView = {
             toolUseId: evt.toolUseId,
             toolName: evt.toolName,
             args: evt.args,
             status: 'running'
           }
+          ensureCommandBlock(evt.seq)
           toolCalls.push(call)
           toolById.set(evt.toolUseId, call)
-          appendCommand(call, evt.seq)
           break
         }
         case 'tool_result': {
+          phase = 'waiting'
+          activityText = '正在思考'
           const existing = toolById.get(evt.toolUseId)
           if (existing) {
             existing.status = evt.isError ? 'error' : 'ok'
@@ -425,8 +420,8 @@ export function useAssistant(options: UseAssistantOptions) {
           break
         }
         case 'staged_change':
+          ensureCommandBlock(evt.seq)
           if (!stagedChangeIds.includes(evt.changeId)) stagedChangeIds.push(evt.changeId)
-          appendStaged(evt.changeId, evt.seq)
           break
         case 'resumable':
           resumable = {
@@ -443,8 +438,9 @@ export function useAssistant(options: UseAssistantOptions) {
           break
         }
         case 'agent_status': {
-          const last = flowBlocks[flowBlocks.length - 1]
-          if (last?.kind === 'commands') forceNewCommandBlock = true
+          // SDK 结束正文时也会发出下一轮提示，避免终态前闪回等待状态。
+          if (phase === 'writing' && /^第\s*\d+\s*轮推理/.test(evt.message)) break
+          phase = 'waiting'
           activityText = normalizeActivity(evt.message)
           break
         }
@@ -463,10 +459,20 @@ export function useAssistant(options: UseAssistantOptions) {
           break
         case 'done':
         case 'canceled': {
+          // 核验后的终稿可能替换进度说明或纠正先前的完成声明。保留工具和暂存记录。
+          if (evt.kind === 'done' && evt.content && !evt.content.startsWith(assistantMessage)) {
+            assistantMessage = evt.content
+            const last = flowBlocks.at(-1)
+            // 收尾只返回最终回答时保留工具前的进度段。核验改写了结论时仍以终稿为准。
+            if (last?.kind === 'assistant' && last.content === evt.content) break
+            flowBlocks = flowBlocks.filter((block) => block.kind !== 'assistant')
+            appendAnswer(evt.seq, evt.content)
+            break
+          }
           const delta = getAssistantTerminalDelta(assistantMessage, evt.content)
           if (delta) {
             assistantMessage += delta
-            appendTextBlock('assistant', evt.seq, delta)
+            appendAnswer(evt.seq, delta)
           }
           break
         }
@@ -486,13 +492,16 @@ export function useAssistant(options: UseAssistantOptions) {
         ? { ...item, state: 'loaded' }
         : item
     ))
-    return { assistantMessage, reasoning, toolCalls, flowBlocks, stagedChangeIds, resumable, finalError, activityText, skillReceipt, skillMode, userInput, workflowSteps: [...workflowSteps.values()] }
+    if (toolCalls.some((call) => call.status === 'running')) phase = 'tools'
+    return { assistantMessage, reasoning, toolCalls, flowBlocks, stagedChangeIds, resumable, finalError, activityText, phase, skillReceipt, skillMode, userInput, workflowSteps: [...workflowSteps.values()] }
   }
 
   const messages = computed<AssistantMessageView[]>(() => {
     return turns.value.map((turn) => {
       const events = eventsByTurn.value.get(turn.id) ?? []
       const folded = foldTurnEvents(events)
+      const terminal = events.find((event) => ['done', 'error', 'canceled'].includes(event.kind))
+      const elapsed = Date.parse(terminal?.recordedAt ?? '') - Date.parse(turn.createdAt)
       const assistantMessage = folded.assistantMessage || turn.assistantMessage
       const status = turn.status === 'streaming' && streamingTurnId.value !== turn.id
         ? 'canceled'
@@ -515,11 +524,13 @@ export function useAssistant(options: UseAssistantOptions) {
         status,
         error: folded.finalError,
         activityText: status === 'streaming' ? folded.activityText : undefined,
+        streamingPhase: status === 'streaming' ? folded.phase : undefined,
         skillReceipt: folded.skillReceipt,
         skillMode: folded.skillMode,
         userInput: folded.userInput,
         workflowSteps: folded.workflowSteps,
-        createdAt: turn.createdAt
+        createdAt: turn.createdAt,
+        elapsedMs: Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined
       }
     })
   })
@@ -529,9 +540,9 @@ export function useAssistant(options: UseAssistantOptions) {
   // ==========================================================================
 
   /** 把 PersistedTurnEvent（含 payloadJson）转成 TurnEvent 结构。 */
-  function persistedToEvent(p: PersistedTurnEvent): TurnEvent {
+  function persistedToEvent(p: PersistedTurnEvent): TimedEvent {
     try {
-      return JSON.parse(p.payloadJson) as TurnEvent
+      return { ...JSON.parse(p.payloadJson), recordedAt: p.createdAt } as TimedEvent
     } catch {
       return { kind: p.kind, seq: p.seq } as TurnEvent
     }
@@ -540,13 +551,13 @@ export function useAssistant(options: UseAssistantOptions) {
   function appendEventToTurn(turnId: string, event: TurnEvent): void {
     const map = new Map(eventsByTurn.value)
     const list = [...(map.get(turnId) ?? [])]
-    appendCoalescedEvent(list, event)
+    appendCoalescedEvent(list, { ...event, recordedAt: new Date().toISOString() })
     map.set(turnId, list)
     eventsByTurn.value = map
   }
 
   /** 合并相邻文本事件，避免长回复按 token 累积成数千个响应式节点。 */
-  function appendCoalescedEvent(list: TurnEvent[], event: TurnEvent): void {
+  function appendCoalescedEvent(list: TimedEvent[], event: TimedEvent): void {
     const last = list[list.length - 1]
     if (last?.kind === 'chunk' && event.kind === 'chunk') {
       list[list.length - 1] = { ...last, delta: last.delta + event.delta }
@@ -575,7 +586,7 @@ export function useAssistant(options: UseAssistantOptions) {
         ...(optimisticTurn?.attachments?.length ? { attachments: optimisticTurn.attachments } : {}),
         assistantMessage: '',
         status: 'streaming',
-        createdAt: new Date().toISOString()
+        createdAt: optimisticTurn?.createdAt ?? new Date().toISOString()
       }
       if (optimisticIdx >= 0) {
         const arr = [...turns.value]
@@ -667,7 +678,7 @@ export function useAssistant(options: UseAssistantOptions) {
     hasMoreTurns.value = Boolean(loaded.hasMore)
 
     // 用 replay 事件重建 eventsByTurn（覆盖，保证与后端一致）
-    const map = new Map<string, TurnEvent[]>()
+    const map = new Map<string, TimedEvent[]>()
     for (const p of loaded.events) {
       const evt = persistedToEvent(p)
       const list = map.get(p.turnId) ?? []

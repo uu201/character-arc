@@ -17,7 +17,7 @@ export function createSkillInteractionTools(deps: {
 }): Tool[] {
   const skillId = (input: Record<string, unknown>): string => {
     const id = text(input.skill_id, 'skill_id', 200)
-    if (!deps.isSkillAllowed(id)) throw new Error('该 Skill 不在本轮执行计划中。')
+    if (!deps.isSkillAllowed(id)) throw new Error('该 Skill 不在本轮执行计划中或尚未加载。请先用 skill_load 加载允许使用的技能，再使用其规范 ID 记录步骤或提问。')
     return id
   }
   return [{
@@ -87,7 +87,9 @@ export function resolveSkillUserInput(conversation: Pick<ConversationManager, 'g
   const decisions = [...(request.decisions ?? []), ...request.questions.map((question) => ({ question: question.question, answer: answers[question.id] }))]
   const lines = decisions.map((decision) => `${decision.question}\n用户回答：${decision.answer}`)
   const plan = events.filter((event) => event.kind === 'skill_plan').at(-1)
-  const skillIds = [...new Set([...(plan?.items.map((item) => item.id) ?? []), request.skillId])]
+  // 恢复时会把列表内的技能完整注入。旧版允许候选直接提问，保留提问者以兼容已保存的问题。
+  const activeIds = plan?.items.filter((item) => item.state !== 'candidate').map((item) => item.id) ?? []
+  const skillIds = [...new Set([...activeIds, request.skillId])]
   const steps = new Map((request.steps ?? []).map((step) => [`${step.skillId}:${step.id}`, step]))
   for (const event of events) if (event.kind === 'skill_workflow') steps.set(`${event.step.skillId}:${event.step.id}`, event.step)
   const context = [

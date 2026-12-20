@@ -86,18 +86,18 @@ export async function runAiTask(
   // 白名单内的任务直接尝试走 agent loop，不预判 provider 能力。
   // 如果模型不支持 tool_use，运行时会抛错，在 catch 中降级或提示用户。
   const settingsForRouting = normalizeSettings(task.settings)
-  // Codex CLI 自己运行在独立进程中，无法直接执行 CharacterArc 的进程内 tools；
-  // 此模式仍使用相同的完整任务 Prompt，并走单次/流式文本链路。
+  // 需要产出知识文档的任务必须经过宿主工具桥，纯文本回复无法生成文档。
+  const knowledgeTask = task.task === 'reference-deep-analyze' || task.task === 'style-fingerprint-extract'
   const usesAgentRoute = AGENT_TASK_WHITELIST.has(task.task)
-    && !isCodexCliProvider(settingsForRouting.provider)
+    && (knowledgeTask || !isCodexCliProvider(settingsForRouting.provider))
   if (usesAgentRoute) {
     try {
       return await runAgentTask(task, knowledgeContext, signal)
     } catch (error) {
       signal?.throwIfAborted()
       if (isToolUseNotSupportedError(error)) {
-        if (task.task === 'reference-deep-analyze') {
-          throw new Error('深度拆书需要模型支持 tool_use（工具调用）。当前模型不支持此功能，请切换到支持工具调用的模型后重试。')
+        if (knowledgeTask) {
+          throw new Error('深度拆书和风格指纹提取需要模型支持工具调用，请切换到支持工具调用的模型后重试。')
         }
         // 其余白名单任务：降级到单次调用路径
       } else {

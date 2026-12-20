@@ -208,6 +208,26 @@ test('明确排除和外部技能不能被点名、required 或手动选择绕�
   }), [])
 })
 
+test('点名和手动选择完整注入，咨询只提供候选，关闭时不提供技能指令', () => {
+  const { buildAgentSkillPlan } = loadModule('../agent/system-prompt.ts', { '../skills/selection-priority': selectionPriority })
+  const skill = { ...byId.get('novel-pacing'), name: '节奏助手', manifest: { required: false } }
+  const tail = skill.content.trim().slice(-80)
+  for (const [mode, prompt] of [['auto', '请使用节奏助手'], ['only', '帮我看看节奏']]) {
+    const plan = buildAgentSkillPlan([skill], mode, prompt, true)
+    assert.equal(plan.items[0].state, 'injected')
+    assert.match(plan.prompt, /skill_id: novel-pacing/)
+    assert.ok(plan.prompt.includes(tail))
+  }
+  const query = buildAgentSkillPlan([skill], 'auto', '节奏助手有什么作用？', true)
+  assert.equal(query.items[0].state, 'candidate')
+  assert.ok(!query.prompt.includes(tail))
+  for (const plan of [buildAgentSkillPlan([skill], 'off', '请使用节奏助手', true),
+    buildAgentSkillPlan([skill], 'auto', '节奏助手有什么作用？', false)]) {
+    assert.deepEqual(plan.items, [])
+    assert.doesNotMatch(plan.prompt, /skill_load|novel-pacing/)
+  }
+})
+
 test('自动模式能加载初筛外已启用技能，成功返回规范 ID 与回执名称', async () => {
   const policy = { mode: 'auto', skillIds: [] }
   const task = { task: 'global-assistant', context: { userPrompt: '整理角色设定', stageId: 'setting' } }
