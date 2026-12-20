@@ -214,7 +214,7 @@ export class AgentLoopCore {
           args
         })
       },
-      onToolResult: (toolUseId, toolName, content, isError, durationMs) => {
+      onToolResult: (toolUseId, toolName, content, isError, durationMs, outputChars) => {
         if (signal.aborted) return
         flush()
         this.dispatch(sessionId, turnId, {
@@ -223,6 +223,7 @@ export class AgentLoopCore {
           toolUseId,
           content,
           isError,
+          outputChars,
           durationMs
         })
         toolCalls.push({
@@ -382,7 +383,8 @@ export class AgentLoopCore {
               mode: options.skillPlan?.mode ?? 'auto', items: [...skillItems.values()] })
           }
         }
-        observations.push(JSON.stringify({ tool: tool.definition.name, args, ...result }).slice(0, 12000))
+        const observation = JSON.stringify({ tool: tool.definition.name, args, content: result.content, isError: result.isError })
+        if (observation.length > 12000 || !observations.includes(observation)) observations.push(observation.slice(0, 12000))
         if (observations.length > 20) observations.shift()
         return result
       }
@@ -446,7 +448,7 @@ export class AgentLoopCore {
           planGap ? '【批量修改核验】' + planGap + ' 使用 task_plan 补齐清单后再执行原请求。' : '',
           hasPendingTask
             ? `【任务完成度核验】\n${formatTaskCheckpoint(task.snapshot())}\n请在剩余 ${remainingSteps} 轮内继续完成未完成目标；不要重做已暂存内容。工具失败时修正参数或如实说明阻塞原因。如果用户仅要求讨论、建议或已撤回修改要求，不要擅自写入或强行完成清单。`
-            : missingStaging ? STAGING_RECOVERY_INSTRUCTION : '',
+            : '',
           hasUnread ? readCheck.text + ' 请按原请求读取未覆盖范围，已完整读取的条目无需重读。' : ''
         ].filter(Boolean).join('\n\n')
         const notice = hasUnread ? '\n\n' + readCheck.text + ' 正在补读。\n\n' : hasPendingTask || planGap
@@ -458,7 +460,7 @@ export class AgentLoopCore {
           ...params,
           maxSteps: remainingSteps,
           requestPhase: missingStaging || hasPendingTask || planGap ? 'staging-recovery' : params.requestPhase,
-          systemPrompt: `${params.systemPrompt}\n\n${recoveryInstruction}`,
+          systemPrompt: missingStaging && !planGap && !hasPendingTask ? `${params.systemPrompt}\n\n${STAGING_RECOVERY_INSTRUCTION}` : params.systemPrompt,
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
         if (options.signal.aborted) throw new Error('aborted')

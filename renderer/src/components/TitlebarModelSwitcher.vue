@@ -182,8 +182,8 @@ function chapterTitleFor(run: AiRunRecord): string {
 
 function toolReadStats(run: AiRunRecord): { reads: number; hits: number } {
   const calls = Array.isArray(run.toolCalls) ? run.toolCalls : []
-  const readTools = new Set(['read_project_data', 'read_chapter', 'list_chapters'])
-  const discoveryTools = new Set(['search_project'])
+  const readTools = new Set(['read_project_data', 'read_chapter', 'list_chapters', 'read_chapter_range', 'read_story_state', 'compare_chapters', 'read_staged_changes', 'check_continuity', 'get_writing_statistics'])
+  const discoveryTools = new Set(['search_project', 'trace_entity', 'analyze_change_impact'])
 
   let reads = 0
   let hits = 0
@@ -197,19 +197,14 @@ function toolReadStats(run: AiRunRecord): { reads: number; hits: number } {
       reads += 1
     }
 
-    if (call.tool === 'read_project_data' || call.tool === 'read_chapter') {
+    if (readTools.has(call.tool)) {
       hits += 1
       continue
     }
 
-    if (call.tool === 'list_chapters') {
-      hits += 1
-      continue
-    }
-
-    if (call.tool === 'search_project') {
+    if (discoveryTools.has(call.tool)) {
       const rawQuery = typeof call.args.query === 'string' ? call.args.query.trim() : ''
-      hits += rawQuery ? 1 : 0
+      hits += rawQuery || (Array.isArray(call.args.queries) && call.args.queries.length) ? 1 : 0
     }
   }
 

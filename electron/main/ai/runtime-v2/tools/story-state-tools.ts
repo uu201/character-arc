@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Tool } from '../../agent/tools/types'
 import type { StagedChangesStore } from '../staged-changes-store'
 import {
-  STORY_STATE_ENTITIES, isStoryStateEntityType, listStoryStateRecords, readStoryStateRecords,
+  asOfRows, prepareStateChange, stateFields, STORY_STATE_ENTITIES, isStoryStateEntityType, listStoryStateRecords, readStoryStateRecords,
   renderStoryStateRecords, storyStateRecordTitle
 } from '../../../story-state-management'
 
@@ -37,6 +38,9 @@ export function makeStoryStateTools(deps: StoryStateToolsDeps): Tool[] {
         type: 'object', properties: {
           entity_type: ENTITY_TYPE_SCHEMA,
           match_id: { type: 'string', description: '本工具返回的精确目标 ID。角色状态使用角色 ID（包含全部历史状态），其他类别使用数据库记录 ID。' },
+          as_of_chapters: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'integer', minimum: 1 }, description: '比较同一角色多个章末快照时一次传入，需 character_id 或 match_id。' },
+          as_of_chapter: { type: 'integer', minimum: 1, description: '截至第几章（含），需同时指定 entity_type。角色按最近快照，伏笔按有日期的事件还原，关系仅有最近记录，倒计时不支持。' },
+          character_id: { type: 'string', description: '角色状态的 match_id 别名。' },
           offset: { type: 'integer', description: '分页偏移，默认 0。' },
           limit: { type: 'integer', description: '每页条数，默认 10，最多 30。' }
         }
@@ -44,11 +48,36 @@ export function makeStoryStateTools(deps: StoryStateToolsDeps): Tool[] {
     },
     handler: async (input) => {
       const type = readString(input, 'entity_type')
-      const id = readString(input, 'match_id')
+      const id = readString(input, 'match_id') || (type === 'character_state' ? readString(input, 'character_id') : '')
       if ((type && !isStoryStateEntityType(type)) || (id && !type)) {
         return { content: '请提供有效的 entity_type；match_id 必须与类别一起使用。', isError: true }
       }
       const db = await deps.ensureDb()
+      if (input.as_of_chapters != null) {
+        const chapters = input.as_of_chapters
+        if (type !== 'character_state' || !id || !Array.isArray(chapters) || chapters.length < 1 || chapters.length > 8 ||
+          chapters.some(n => !Number.isSafeInteger(n) || n < 1) || input.as_of_chapter != null) {
+          return { content: '比较快照需要 character_state、角色 ID 和 1 至 8 个正整数章号，不能同时指定 as_of_chapter。', isError: true }
+        }
+        const snapshots = [...new Set<number>(chapters)].map(n => {
+          const rows = asOfRows(db, deps.projectId, type, n, id)
+          return '截至第' + n + '章末\n' + (rows.length ? renderStoryStateRecords(rows) : '无可用快照')
+        })
+        return { content: snapshots.join('\n\n') }
+      }
+      if (input.as_of_chapter != null) {
+        try {
+          if (!isStoryStateEntityType(type)) throw new Error('历史查询请指定 entity_type。')
+          const rows = asOfRows(db, deps.projectId, type, Number(input.as_of_chapter), id)
+          const offset = readInteger(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+          const limit = readInteger(input.limit, 10, 1, 30)
+          const page = rows.slice(offset, offset + limit)
+          const next = offset + page.length
+          return { content: ['截至第' + input.as_of_chapter + '章，共 ' + rows.length + ' 条。仅含有时间依据的记录，未收录不代表未发生。关系不保留历史版本，伏笔按埋设、线索与回收推算。',
+            ...page.map(r => 'match_id=' + r[STORY_STATE_ENTITIES[type].key] + '\n' + renderStoryStateRecords([r])),
+            next < rows.length ? 'Next offset: ' + next : ''].join('\n') }
+        } catch (e) { return { content: String(e), isError: true } }
+      }
       if (!isStoryStateEntityType(type)) {
         const lines = Object.entries(STORY_STATE_ENTITIES).map(([key, config]) => {
           const count = db.prepare(`SELECT COUNT(DISTINCT ${config.key}) AS total FROM ${config.table} WHERE project_id = ?`)
@@ -102,6 +131,47 @@ export function makeStoryStateTools(deps: StoryStateToolsDeps): Tool[] {
         entityPayload: { entityType: type, expectedRecords: JSON.stringify(rows) }
       })
       return { content: `已暂存世界状态删除（change_id=${change.id}）：${title}。${type === 'character_state' ? `包含 ${rows.length} 个历史状态快照，不删除人物卡。` : ''}尚未删除，需用户在暂存区确认并写回。` }
+    }
+  }, {
+    definition: {
+      name: 'stage_story_state',
+      description: '暂存世界状态新增或修正。update 先读 match_id，仅传修改字段。角色快照必须带 chapter_index。所有章号从 1 开始。create 时角色必传 character_id，时间线必传 chapter_index，关系必传双方与 current_status，伏笔必传 type、description、planted_chapter，规则必传 rule_content 和 established_chapter，倒计时必传 event_description。',
+      inputSchema: {
+        type: 'object', required: ['entity_type','action','fields','reason'],
+        properties: {
+          entity_type: ENTITY_TYPE_SCHEMA, action: { type: 'string', enum: ['create','update'] },
+          match_id: { type: 'string' }, reason: { type: 'string' },
+          fields: {
+            type: 'object', description: '仅填写所属类别字段，列表字段传完整数组。',
+            properties: Object.fromEntries([...new Set(Object.values(stateFields).flat())].map(k => [k,
+              k === 'must_comply' ? { type: 'boolean' }
+              : k === 'clues' ? { type: 'array', items: { type: 'object', properties: { chapter: { type: 'integer' }, clue: { type: 'string' }, method: { type: 'string' } }, required: ['chapter','clue'] } }
+              : ['knowledge','inventory','goals','events','world_state_changes','tension_points','connections','exceptions'].includes(k) ? { type: 'array', items: { type: 'string' } }
+              : k === 'chapter_index' || k.endsWith('_chapter') ? { type: ['integer','null'], minimum: 1 } : { type: 'string' }
+            ]))
+          }
+        }
+      }
+    },
+    handler: async (input, ctx) => {
+      try {
+        const type = readString(input, 'entity_type')
+        const action = readString(input, 'action')
+        const reason = readString(input, 'reason')
+        const matchId = readString(input, 'match_id')
+        if (!isStoryStateEntityType(type) || !reason || (action !== 'create' && action !== 'update')) throw new Error('请指定有效类别、操作及理由。')
+        const db = await deps.ensureDb()
+        ctx?.signal?.throwIfAborted()
+        const { before, after, expected, rowId } = prepareStateChange(db, deps.projectId, type, action, matchId, input.fields, randomUUID())
+        const change = deps.stagedStore.add({
+          sessionId: deps.sessionId, turnId: deps.turnId, kind: 'story_state', action,
+          entityId: type === 'character_state' ? String(after.character_id) : rowId,
+          entityTitle: STORY_STATE_ENTITIES[type].label + '：' + storyStateRecordTitle(type, after),
+          before: before ? renderStoryStateRecords([before]) : '', after: renderStoryStateRecords([after]), reason,
+          entityPayload: { entityType: type, matchId, recordId: rowId, fields: input.fields, expected }
+        })
+        return { content: JSON.stringify({ success: true, change_id: change.id, status: 'pending', message: '已暂存，需确认写回。' }) }
+      } catch (e) { return { content: String(e), isError: true } }
     }
   }]
 }

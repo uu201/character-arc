@@ -73,12 +73,13 @@ function decodeHtmlEntity(entity: string): string | null {
   }
 }
 
-function buildHtmlTextIndex(html: string): HtmlTextIndex {
+function buildHtmlTextIndex(html: string, trackOffsets = true): HtmlTextIndex {
   let value = ''
   const htmlStarts: number[] = []
   const htmlEnds: number[] = []
   const append = (text: string, start: number, end: number): void => {
     value += text
+    if (!trackOffsets) return
     for (let offset = 0; offset < text.length; offset += 1) {
       htmlStarts.push(start)
       htmlEnds.push(end)
@@ -126,7 +127,7 @@ function buildHtmlTextIndex(html: string): HtmlTextIndex {
 
 /** Preserve paragraph boundaries in review text, using the same entity decoding as edits. */
 export function chapterHtmlToText(html: string): string {
-  return buildHtmlTextIndex(html).value.replaceAll(BLOCK_SEPARATOR, '\n').trim()
+  return buildHtmlTextIndex(html, false).value.replaceAll(BLOCK_SEPARATOR, '\n').trim()
 }
 
 /** 按实际文字差异标记新内容；标签和段落边界不能放进 mark 内。 */

@@ -1,6 +1,7 @@
 import type { AiAgentStreamHandlers, AiRunUsage, AppSettings, ToolCallTrace } from '../shared-types'
 import { runCodexCli } from '../codex-cli'
 import { stripReasoningMarkup } from '../reasoning'
+import { makeResultReferences } from './tool-result-context'
 import type { Tool, ToolContext } from './tools/types'
 import type { TurnImageAttachment } from '@shared/assistant-runtime'
 
@@ -171,19 +172,25 @@ function buildFollowupPrompt(
   originalUserPrompt: string,
   observations: Array<{ tool: string; arguments: Record<string, unknown>; content: string; isError: boolean }>
 ): string {
+  const reference = makeResultReferences()
   const results = observations.map((item, index) => {
     // These reads are already bounded and include an offset derived from the returned text.
     const entityType = String(item.arguments.entity_type ?? '').trim()
     const hasTarget = [item.arguments.entity_id, item.arguments.entity_title]
       .some((value) => typeof value === 'string' && value.trim().length > 0)
     const isSettingPage = item.tool === 'read_project_data' && !item.isError
-      && (entityType === 'characters' || entityType === 'worldview') && hasTarget
+      && (entityType === 'characters' || entityType === 'worldview' || entityType === 'chapters') && hasTarget
       && item.arguments.summary_only !== true
+    const text = item.isError ? item.content : reference(item.tool, item.content, '结果 ' + (index + 1))
     return [
       `### 结果 ${index + 1}：${item.tool}${item.isError ? '（失败）' : ''}`,
       `参数：${stableStringify(item.arguments)}`,
-      isSettingPage || (!item.isError && ['search_project', 'skill_load', 'skill_read_reference'].includes(item.tool))
-        ? item.content : item.content.slice(0, MAX_TOOL_RESULT_CHARS)
+      isSettingPage || (!item.isError && [
+        'search_project', 'skill_load', 'skill_read_reference', 'read_chapter', 'read_chapter_range',
+        'read_staged_changes', 'compare_chapters', 'check_continuity', 'trace_entity',
+        'get_writing_statistics', 'analyze_change_impact'
+      ].includes(item.tool))
+        ? text : text.slice(0, MAX_TOOL_RESULT_CHARS)
     ].join('\n')
   }).join('\n\n')
   return [
@@ -299,7 +306,7 @@ export async function runCodexToolAgent(
       let content = ''
       let isError = false
       if (cached !== undefined) {
-        content = `（相同工具和参数已执行过，本次沿用之前的结果。）\n${cached}`
+        content = cached
       } else {
         if (!tool) {
           content = `未知宿主工具：${call.name}。请只使用可用工具目录中的名称。`
@@ -323,7 +330,8 @@ export async function runCodexToolAgent(
         call.name,
         content.slice(0, 800),
         isError,
-        durationMs
+        durationMs,
+        content.length
       )
       traces.push({
         tool: call.name,

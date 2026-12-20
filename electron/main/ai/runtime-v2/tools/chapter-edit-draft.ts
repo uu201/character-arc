@@ -18,7 +18,7 @@ export type ChapterDraftOutcome = {
 }
 
 export class ChapterEditDraft {
-  private readonly base: string
+  readonly base: string
   readonly target: ChapterDraftTarget
   private groups: EditGroup[] = []
   content: string

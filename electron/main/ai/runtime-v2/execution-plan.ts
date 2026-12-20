@@ -33,6 +33,9 @@ import { makeStageChapterDeleteTool } from './tools/stage-chapter-delete'
 import { makeChapterManagementTools } from './tools/stage-chapter-management'
 import { makeStageEntitiesTools } from './tools/stage-entities'
 import { makeStageProjectEntityTools } from './tools/stage-project-entities'
+import { makeNovelTools } from './tools/novel-tools'
+import { canArchiveAudit, planTaskTools } from './tool-selection'
+import { cosineSimilarity, embedTexts, providerSupportsEmbedding } from '../embedding-service'
 import { makeStoryStateTools } from './tools/story-state-tools'
 import { ensureWorkspaceDb } from '../../workspace-store'
 import { type ToolFactory } from './agent-loop'
@@ -79,7 +82,17 @@ export function createExecutionPlanner(
 
     // 1. Planner：先决定本轮是轻量对话、审计、修正还是分批任务。
     const { assistantMaxSteps: maxSteps } = normalizeAssistantExecutionSettings(settings)
-    const runtimePlan = createRuntimePlan({ surface, request, settings })
+    const policy = request.skillPolicy ?? getProjectView(snapshot, session.projectId)?.project?.skillPolicy
+    const selection = request.resumeOfTurnId || request.userInputResponse || (policy?.mode === 'only' && policy.skillIds.length)
+      ? () => true
+      : planTaskTools(request.userMessage, request.intentHint)
+    const allowed = resolveAllowedMatchers(surface)
+    const hasTool = (name: string) => selection(name) && isToolAllowed(name, allowed)
+    const writable = ['stage_chapter_edit', 'stage_story_state', 'stage_worldview', 'stage_character',
+      'stage_outline', 'stage_project_metadata'].some(hasTool) || Boolean(surface.allowedTools?.some(
+      pattern => pattern.startsWith('stage_') && selection(pattern)
+    ))
+    const runtimePlan = createRuntimePlan({ surface, request, settings, writable })
     const evidenceLedger = createEvidenceLedger()
     const activeScopeRef = request.scopeRef ?? session.scopeRef
 
@@ -110,20 +123,20 @@ export function createExecutionPlanner(
     const matchedSkillDefs = selectedSkills
       .map((sel) => getSkillById(sel.id, projectId || undefined))
       .filter((skill): skill is SkillDefinition => Boolean(skill))
-    const allowed = resolveAllowedMatchers(surface)
-    const canLoad = isToolAllowed('skill_load', allowed)
+    const canLoad = hasTool('skill_load')
     const skillPlan = buildAgentSkillPlan(matchedSkillDefs, skillPolicy.mode, request.userMessage, canLoad)
     const skillEnabledOverrides = resolveSkillEnabledOverrides(skillTask, projectId)
 
     // 2. 拼 system prompt
     const systemPrompt = buildAssistantSystemPrompt({
+      hasTool, writable,
       surface: routedSurface,
       skillInteraction: skillPolicy.mode !== 'off' && canLoad &&
         isToolAllowed('skill_workflow', allowed) && isToolAllowed('skill_ask_user', allowed),
       intentHint: request.intentHint,
       contextBlock: [
-        `## Runtime v2 分批计划\n\n${runtimePlan.guidance}`,
-        skillPlan.prompt,
+        runtimePlan.guidance,
+        skillPolicy.mode === 'off' ? '' : skillPlan.prompt,
         contextBlock
       ].filter(Boolean).join('\n\n---\n\n')
     })
@@ -135,22 +148,25 @@ export function createExecutionPlanner(
     //    - 知识：knowledge_save_document（审计等任务直接归档）+ stage_knowledge_document（可审阅 CRUD）
     //    - 变更暂存：stage_chapter_* / stage_* 实体工具（闭包 turnId/sessionId）
     const currentChapterId = extractCurrentChapterId(activeScopeRef) ?? ''
-    const chapterReadTools = createChapterTools({
-      currentChapterId,
-      useDiffReview: false
-    }).filter((t) => t.definition.name !== 'edit_chapter')
-    const projectDataTools = createProjectDataTools()
 
-    const knowledgeTools = createKnowledgeTools({
+    const knowledgeTools = canArchiveAudit(surface.id, request.intentHint) ? createKnowledgeTools({
       collectDocument: async (doc) => {
+        if (doc.sourceType !== 'canon-fact' || doc.sourceLabel !== 'story-deep-audit' ||
+          doc.metadata?.auditMode !== 'global-assistant-v2') {
+          throw new Error('仅允许归档本次审计报告。普通资料请使用 stage_knowledge_document 暂存。')
+        }
         const id = await saveRuntimeKnowledgeDocument(
           { projectId: session.projectId, draft: doc },
           { onSaved: deps.onKnowledgeSaved }
         )
         return id
       },
-      defaultSourceLabel: 'assistant-v2'
-    })
+      defaultSourceLabel: 'story-deep-audit', defaultSourceType: 'canon-fact', maxDocuments: 1
+    }) : []
+
+    for (const tool of knowledgeTools) {
+      tool.definition.description = '仅可直接归档当前审计报告一份。sourceType=canon-fact，sourceLabel=story-deep-audit，metadata.auditMode=global-assistant-v2。其他文档请用 stage_knowledge_document。'
+    }
 
     const skillTools = skillPolicy.mode === 'off' ? [] : createSkillTools({
       resolveSkill: (id) => getSkillById(id, session.projectId || undefined),
@@ -164,13 +180,23 @@ export function createExecutionPlanner(
     })
 
     const toolFactory: ToolFactory = (ctx) => {
-      const { tool: stageChapterEdit, outcome } = makeStageChapterEditTool({
+      const { tool: stageChapterEdit, outcome, getDraft } = makeStageChapterEditTool({
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
         projectId: ctx.projectId,
         currentChapterId
       })
       ctx.collectChapterDrafts(outcome)
+      const projectDataTools = createProjectDataTools(getDraft)
+      const novel = makeNovelTools({
+        sessionId: ctx.sessionId, turnId: ctx.turnId, projectId: ctx.projectId,
+        currentChapterId, getDraft, outcome, stagedStore: stagedChangesStore, ensureDb: ensureWorkspaceDb,
+        embed: providerSupportsEmbedding(settings) ? (terms, signal) => embedTexts(settings, terms, signal) : undefined,
+        similarity: cosineSimilarity
+      })
+      const chapterReadTools = createChapterTools({
+        currentChapterId, getDraft, searchChapters: novel.searchChapters
+      }).filter(t => t.definition.name !== 'edit_chapter')
       const stageChapterCreate = makeStageChapterCreateTool({
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
@@ -209,6 +235,7 @@ export function createExecutionPlanner(
       })
       const combined: Tool[] = [
         ...chapterReadTools,
+        ...novel.tools,
         ...projectDataTools,
         ...knowledgeTools,
         ...skillTools,
@@ -227,7 +254,7 @@ export function createExecutionPlanner(
         })
       ]
       return wrapToolsWithRuntimeBudget(
-        filterToolsBySurface(combined, surface),
+        filterToolsBySurface(combined, surface).filter(t => selection(t.definition.name)),
         runtimePlan,
         evidenceLedger
       )

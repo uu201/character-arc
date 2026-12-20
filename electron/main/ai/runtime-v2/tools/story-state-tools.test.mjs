@@ -163,10 +163,87 @@ test('拒绝提案不删除数据，暂存后发生变化时写回拒绝删除',
   db.close()
 })
 
+
+test('按自然章号读取最近角色快照，伏笔不泄露后文线索与回收',async () => {
+  const { db, read } = setup()
+  applyStateDelta(db, 'project-a', 0, normalizeStateDelta({
+    characters_updated: [{ character_id: '林岚', changes: { physical_state: '受伤' } }]
+  }))
+  const earliest = await read.handler({entity_type:'character_state',character_id:'林岚',as_of_chapter:1})
+  assert.match(earliest.content,/受伤/)
+  assert.doesNotMatch(earliest.content,/平静|警觉/)
+  const at = await read.handler({entity_type:'character_state', character_id:'林岚', as_of_chapter:2})
+  assert.match(at.content,/警觉/)
+  const batch = await read.handler({entity_type:'character_state',character_id:'林岚',as_of_chapters:[2,3]})
+  assert.match(batch.content,/第2章末[\s\S]*警觉[\s\S]*第3章末[\s\S]*平静/)
+  assert.doesNotMatch(batch.content.split('截至第3章末')[0],/平静/)
+  assert.equal((await read.handler({entity_type:'character_state',as_of_chapters:[2,3]})).isError,true)
+  assert.doesNotMatch(at.content,/平静/)
+  db.prepare("UPDATE story_foreshadowing SET clues_json=?, resolved_chapter=5, status='resolved' WHERE project_id='project-a'")
+    .run(JSON.stringify([{chapter:1,clue:'城门'}, {chapter:4,clue:'未来线索'}]))
+  const clues = await read.handler({entity_type:'foreshadowing', as_of_chapter:2})
+  assert.match(clues.content,/城门/)
+  assert.doesNotMatch(clues.content,/未来线索|resolved|密道钥匙/)
+  assert.equal((await read.handler({entity_type:'countdown_clock',as_of_chapter:1})).isError,true)
+  db.close()
+})
+
+test('六类状态的新增和修正必须先确认，角色快照继承上一章，不覆盖其他项目',async () => {
+  const { db, store, tools, committer } = setup()
+  const stage = tools.find(t=>t.definition.name==='stage_story_state')
+  for (const [type, fields, patch, expected] of [
+    ['character_state',{character_id:'林岚',chapter_index:5,location:'客栈'},{chapter_index:5,location:'驿站'},'驿站'],
+    ['foreshadowing',{type:'伏笔',description:'腰牌',planted_chapter:2},{status:'resolved',resolved_chapter:5},'resolved'],
+    ['timeline',{chapter_index:5,events:['回城']},{events:['离开']},'离开'],
+    ['world_rule',{rule_content:'不准上山',established_chapter:3},{exceptions:['持令者']},'持令者'],
+    ['relationship',{participant_a:'甲',participant_b:'乙',current_status:'陌生'},{current_status:'盟友'},'盟友'],
+    ['countdown_clock',{event_description:'天亮',deadline_chapter:7},{status:'expired'},'expired']
+  ]) {
+    const initial = management.listStoryStateRecords(db,'project-a',type,0,30).rows
+    const foreign = management.listStoryStateRecords(db,'project-b',type,0,30).rows
+    let id
+    for (const action of ['create','update']) {
+      const result = await stage.handler({entity_type:type,action,match_id:id,fields:action==='create'?fields:patch,reason:'用户要求'})
+      assert.ok(!result.isError,result.content)
+      const change = store.get(JSON.parse(result.content).change_id)
+      if (action==='create') assert.deepEqual(management.listStoryStateRecords(db,'project-a',type,0,30).rows,initial)
+      assert.equal(change.status,'pending')
+      id = change.entityId
+      store.accept([change.id])
+      const [saved] = await store.commit(committer,{sessionId:'session-a'})
+      assert.ok(saved.ok,saved.error)
+    }
+    const rows = management.readStoryStateRecords(db,'project-a',type,id)
+    assert.ok(JSON.stringify(rows).includes(expected))
+    if (type==='character_state') {
+      assert.equal(rows.length,3)
+      assert.equal(rows.find(r=>r.chapter_index===4).mental_state,'平静')
+    }
+    assert.deepEqual(management.listStoryStateRecords(db,'project-b',type,0,30).rows,foreign)
+  }
+  db.close()
+})
+
+test('非法字段、错误快照和过期的状态提案无法写回',async () => {
+  const { db, store, tools, committer } = setup()
+  const stage = tools.find(t=>t.definition.name==='stage_story_state')
+  const update = fields => stage.handler({action:'update',entity_type:'character_state',match_id:'林岚',fields,reason:'纠正'})
+  for (const fields of [{project_id:'b',chapter_index:2},{chapter_index:0},{chapter_index:999,location:'城外'},{chapter_index:2,knowledge:'假设'}]) {
+    assert.equal((await update(fields)).isError,true)
+  }
+  const result = await update({chapter_index:2,location:'城门'})
+  db.exec("UPDATE story_character_state SET location='村口' WHERE project_id='project-a' AND chapter_index=1")
+  store.accept([JSON.parse(result.content).change_id])
+  const [saved] = await store.commit(committer,{sessionId:'session-a'})
+  assert.equal(saved.ok,false)
+  assert.match(saved.error,/暂存后已发生变化/)
+  db.close()
+})
+
 test('删除工具仅提供给全局助手，章节助手保留读取权限', () => {
   const { db, tools } = setup()
   for (const id of ['global-page', 'global-panel']) {
-    assert.equal(filterToolsBySurface(tools, { id }).length, 2)
+    assert.equal(filterToolsBySurface(tools, { id }).length, 3)
   }
   assert.deepEqual(filterToolsBySurface(tools, { id: 'chapter-panel' }).map((tool) => tool.definition.name), ['read_story_state'])
   assert.deepEqual(filterToolsBySurface(tools, { id: 'inline-selection' }), [])

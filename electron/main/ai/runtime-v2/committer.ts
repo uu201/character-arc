@@ -16,7 +16,7 @@ import type { WorkflowDocumentKey } from '../../workspace-types'
 import { commitChapterEdit, readChapterFromDb } from '../agent/tools/chapter-data-access'
 import { applyChapterProposal } from './chapter-proposal'
 import type { StagedChangeCommitter } from './staged-changes-store'
-import { deleteStoryStateRecords, isStoryStateEntityType } from '../../story-state-management'
+import { commitStateChange, deleteStoryStateRecords, isStoryStateEntityType } from '../../story-state-management'
 
 /**
  * 缺 projectId 的问题：`commitChapterEdit(projectId, chapterId, ...)` 需要 projectId。
@@ -54,6 +54,10 @@ export function createCommitter(deps: CreateCommitterDeps): StagedChangeCommitte
     }
 
     switch (change.kind) {
+      case 'story_state': {
+        const id = commitStateChange(await ensureWorkspaceDb(), projectId, change.action, readPayload(change))
+        return { changeId: change.id, ok: true, entityId: change.entityId ?? id }
+      }
       case 'chapter':
         result = await commitChapter(change, projectId)
         break

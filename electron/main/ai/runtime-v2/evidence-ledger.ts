@@ -83,7 +83,7 @@ export function wrapToolsWithRuntimeBudget(
         ledger.stageCalls += 1
       }
 
-      const nextArgs = coerceLightweightArgs(tool.definition.name, args, plan)
+      const nextArgs = coerceLightweightArgs(tool.definition.name, args, plan, ledger)
       const result = await tool.handler(nextArgs, ctx)
       ledger.recordToolResult(tool.definition.name, nextArgs, result)
       return result
@@ -96,16 +96,17 @@ function normalizeArgs(input: Record<string, unknown>): Record<string, unknown> 
 }
 
 function classifyTool(name: string): 'read' | 'search' | 'stage' | 'other' {
-  if (name === 'search_project') return 'search'
+  if (['search_project', 'trace_entity', 'analyze_change_impact'].includes(name)) return 'search'
   if (name.startsWith('stage_')) return 'stage'
-  if (name.startsWith('read_') || name.startsWith('list_')) return 'read'
+  if (name.startsWith('read_') || name.startsWith('list_') || ['check_continuity','get_writing_statistics','compare_chapters'].includes(name)) return 'read'
   return 'other'
 }
 
 function coerceLightweightArgs(
   toolName: string,
   args: Record<string, unknown>,
-  plan: AssistantRuntimePlan
+  plan: AssistantRuntimePlan,
+  ledger: EvidenceLedger
 ): Record<string, unknown> {
   const next = { ...args }
   if (toolName === 'read_project_data') {
@@ -121,7 +122,7 @@ function coerceLightweightArgs(
     }
   }
   if (toolName === 'read_chapter') {
-    if (!plan.allowFullChapterRead && next.include_content !== true) {
+    if (!plan.allowFullChapterRead && next.include_content !== true && !next.version && next.content_offset == null && ledger.stageCalls === 0) {
       next.include_content = false
     }
   }

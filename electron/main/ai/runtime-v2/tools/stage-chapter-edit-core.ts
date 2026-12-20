@@ -110,12 +110,14 @@ function isRecoverableLocateError(error: unknown): boolean {
 export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): {
   tool: Tool
   outcome: () => ChapterDraftOutcome
+  getDraft: (id: string) => ChapterEditDraft | undefined
 } {
   const drafts = new Map<string, ChapterEditDraft>()
   // 同一章的并行工具调用按调用顺序计算，避免后完成的调用覆盖其他草稿。
   const editsInFlight = new Map<string, Promise<void>>()
 
   const tool: Tool = {
+    reuseResult: false,
     definition: {
       name: 'stage_chapter_edit',
       description:
@@ -255,6 +257,7 @@ export function makeStageChapterEditToolCore(deps: StageChapterEditToolDeps): {
   }
   return {
     tool,
+    getDraft: (id) => drafts.get(id),
     outcome: () => {
       const result: ChapterDraftOutcome = { proposals: [], unchanged: [] }
       for (const draft of drafts.values()) {

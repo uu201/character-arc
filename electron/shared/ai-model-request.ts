@@ -5,6 +5,10 @@ export interface AiModelRequestTrace {
   status: 'ok' | 'error' | 'canceled'
   httpStatus?: number
   finishReason?: string
+  systemChars?: number
+  toolCount?: number
+  toolSchemaChars?: number
+  toolResultChars?: number
   inputTokens?: number
   cacheReadTokens?: number
   cacheWriteTokens?: number

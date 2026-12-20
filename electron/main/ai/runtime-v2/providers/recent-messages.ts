@@ -15,6 +15,7 @@ import { makeSlice } from './shared'
 import { formatTaskCheckpoint, readTaskCheckpoint } from '../task-checkpoint'
 
 const MAX_TURNS = 24
+const HISTORY_CHARS = 18000
 const MSG_LIMIT = 1600
 
 function trim(text: string, limit: number): string {
@@ -40,15 +41,23 @@ export function makeRecentMessagesProvider(
       if (history.length === 0) return null
 
       const lines: string[] = []
-      for (const [index, turn] of history.entries()) {
-        const limit = index >= history.length - 4 ? 6000 : MSG_LIMIT
-        lines.push(`**用户**（turn_id=${turn.id}）：${trim(turn.userMessage, limit)}`)
-        if (turn.status !== 'done') lines.push(`【此轮${turn.status === 'canceled' ? '已取消/中断' : '执行失败'}；以下内容可能不完整，不能视为任务已完成。】`)
+      let remaining = HISTORY_CHARS
+      let kept = 0
+      for (const turn of history.slice().reverse()) {
+        if (remaining < 400) break
+        const limit = Math.min(kept < 2 ? 6000 : MSG_LIMIT, Math.floor(remaining / 2))
+        const pair: string[] = []
+        pair.push(`**用户**（turn_id=${turn.id}）：${trim(turn.userMessage, limit)}`)
+        if (turn.status !== 'done') pair.push(`【此轮${turn.status === 'canceled' ? '已取消/中断' : '执行失败'}；以下内容可能不完整，不能视为任务已完成。】`)
         if (turn.assistantMessage) {
-          lines.push(`**助理**：${trim(turn.assistantMessage, limit)}`)
+          pair.push(`**助理**：${trim(turn.assistantMessage, limit)}`)
         }
-        lines.push('')
+        pair.push('')
+        remaining -= pair.join('\n').length
+        lines.unshift(...pair)
+        kept++
       }
+      if (kept < history.length) lines.unshift('（较早对话已省略）')
       // 检查点独立于长回复保留；续问不再依靠模型从截断正文中猜测目标和进度。
       let checkpoint
       for (let index = history.length - 1; index >= 0; index -= 1) {
@@ -60,7 +69,7 @@ export function makeRecentMessagesProvider(
       return makeSlice(
         'recent-messages',
         80,
-        `最近对话（共 ${history.length} 轮）`,
+        `最近对话（共 ${kept} 轮）`,
         lines.join('\n').trim()
       )
     }

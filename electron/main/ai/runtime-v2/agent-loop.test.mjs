@@ -56,6 +56,32 @@ function makeConversation() {
   }
 }
 
+test('长对话限制历史体积，保留最近决定和独立任务检查点',async () => {
+  const history=Array.from({length:24},(_,i)=>({id:String(i),status:'done',userMessage:'请求'+i+'甲'.repeat(7000),
+    assistantMessage:'答'.repeat(7000)+'决定'+i}))
+  const provider=makeRecentMessagesProvider(async()=>({listTurns:()=>history,listEvents:()=>[]}))
+  const result=await provider.build({sessionId:'s'})
+  assert.match(result.body,/较早对话已省略/)
+  assert.match(result.body,/决定23/)
+  assert.match(result.body,/请求22/)
+  assert.ok(result.body.length < 18500)
+})
+
+test('只读提示不列出写操作，编辑和选区保留暂存与范围约束', async () => {
+  const {buildAssistantSystemPrompt}=await import('./system-prompt.ts')
+  const {planTaskTools}=await import('./tool-selection.ts')
+  const prompt=buildAssistantSystemPrompt({surface:{id:'global-page',scope:'project'},contextBlock:'',
+    hasTool:planTaskTools('搜索全文逐处统计，不要修改'),writable:false})
+  assert.ok(prompt.length < 400)
+  assert.match(prompt,/all_occurrences/)
+  assert.doesNotMatch(prompt,/stage_|task_plan|skill_workflow/)
+  const edit=buildAssistantSystemPrompt({surface:{id:'inline-selection',scope:'selection'},contextBlock:'',
+    hasTool:name=>name==='stage_chapter_edit',writable:true})
+  assert.match(edit,/选中原文/)
+  assert.match(edit,/暂存/)
+  assert.doesNotMatch(edit,/stage_outline|list_outline_volumes/)
+})
+
 test('图片附件经过校验后传给 Agent，并随原始消息持久化', async () => {
   const image = normalizeTurnAttachments([{
     kind: 'image',

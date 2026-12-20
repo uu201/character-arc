@@ -263,7 +263,15 @@ function describeToolAction(t: AssistantToolCallView): string {
       if (a.summary_only === true) return `读取${dataLabel}摘要`
       return `读取${dataLabel}`
     }
-    case 'read_story_state': return '读取项目知识库中的世界状态'
+    case 'read_story_state': return a.as_of_chapter ? `读取截至第${a.as_of_chapter}章的世界状态` : '读取项目知识库中的世界状态'
+    case 'stage_story_state': return `暂存世界状态（${actionLabel(a.action)}）`
+    case 'read_staged_changes': return '复查待审阅变更'
+    case 'read_chapter_range': return '批量读取章节'
+    case 'check_continuity': return '核对剧情连续性'
+    case 'analyze_change_impact': return '分析修改的影响范围'
+    case 'trace_entity': return `追踪 ${short(Array.isArray(a.queries) ? a.queries.join('、') : a.query)}`
+    case 'compare_chapters': return '对比章节与版本'
+    case 'get_writing_statistics': return '统计字数、段落与对白'
     case 'stage_story_state_delete': return '暂存删除指定世界状态条目'
     case 'stage_chapter_edit':
       return `暂存章节${actionLabel(a.operation)}提案`
@@ -421,6 +429,37 @@ function commandSummary(message: AssistantMessageView): string {
 }
 
 const changesById = computed(() => new Map(props.stagedChanges.map((change) => [change.id, change])))
+function toolMetrics(message: AssistantMessageView): string {
+  const calls = message.toolCalls.filter(call => call.status !== 'running')
+  if (!calls.length) return ''
+  const metrics = ['成功 ' + calls.filter(c => c.status === 'ok').length + '/' + calls.length]
+  const timed = calls.filter(c => c.durationMs != null)
+  if (timed.length) metrics.push('平均 ' + Math.round(timed.reduce((n,c) => n + (c.durationMs ?? 0), 0) / timed.length) + ' ms')
+  const seen = new Set<string>()
+  let repeated = 0
+  let tokens = 0
+  for (const call of calls) {
+    if (call.outputChars != null) {
+      const preview = call.resultPreview ?? ''
+      const ratio = (preview.match(/[\u3400-\u9fff]/g)?.length ?? 0) / Math.max(1, preview.length)
+      tokens += Math.ceil(call.outputChars * (0.25 + 0.45 * ratio))
+    }
+    if (!['trace_entity','search_project','analyze_change_impact'].includes(call.toolName)) continue
+    const key = call.toolName + JSON.stringify(call.args)
+    if (seen.has(key)) repeated++
+    seen.add(key)
+  }
+  if (tokens) metrics.push('工具返回约 ' + tokens.toLocaleString() + ' tokens')
+  if (repeated) metrics.push('重复检索 ' + repeated + ' 次')
+  const edits = calls.filter(c => c.toolName === 'stage_chapter_edit' && ['insert','replace'].includes(String(c.args.operation)))
+  if (edits.length) metrics.push('定位失败 ' + edits.filter(c => /未能定位|Ambiguous|not found/.test(c.resultPreview ?? '')).length + '/' + edits.length)
+  const decided = message.stagedChangeIds.map(id => changesById.value.get(id)?.status)
+    .filter(status => status === 'accepted' || status === 'committed' || status === 'rejected')
+  if (decided.length) metrics.push('审阅采纳 ' + decided.filter(status => status !== 'rejected').length + '/' + decided.length)
+  if (message.taskProgress) metrics.push('任务进度 ' + message.taskProgress)
+  return metrics.join(' · ')
+}
+
 function changeLabel(id: string): string {
   const change = changesById.value.get(id)
   if (!change) return '查看暂存变更'
@@ -741,6 +780,7 @@ const hasContent = computed(() => props.messages.length > 0)
               <ChevronRight class="disclosure-chevron" :size="15" aria-hidden="true" />
             </summary>
             <div class="activity-list">
+              <div v-if="msg.status !== 'streaming'" class="tool-metrics">{{ toolMetrics(msg) }}</div>
               <div v-for="item in block.commands" :key="item.toolUseId" class="command-item" :class="item.status">
                 <details class="command-preview" :open="item.status === 'error'">
                   <summary class="activity-row" :title="commandLabel(item)">
@@ -1563,6 +1603,11 @@ const hasContent = computed(() => props.messages.length > 0)
   font-size: .9em;
   max-width: 49%;
   flex-shrink: 1;
+}
+.tool-metrics {
+  font-size: .9em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .activity-title { flex: 0 1 auto; }
 .activity-row .step-text { min-width: 0; overflow-wrap: anywhere; }

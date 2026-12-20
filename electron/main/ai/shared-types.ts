@@ -612,7 +612,7 @@ export type AiAgentStreamHandlers = {
   /** 推理模型的思考过程增量。可选——只有支持 reasoning 的模型会触发。 */
   onReasoningDelta?: (delta: string) => void
   onToolUseStart: (toolUseId: string, toolName: string, args: Record<string, unknown>) => void
-  onToolResult: (toolUseId: string, toolName: string, content: string, isError: boolean, durationMs: number) => void
+  onToolResult: (toolUseId: string, toolName: string, content: string, isError: boolean, durationMs: number, outputChars?: number) => void
   onAgentStatus: (message: string, iteration: number, maxIterations: number) => void
   onEditApplied: (chapterId: string, editType: string, preview: string, versionId: string) => void
   onEditProposed: (chapterId: string, proposalId: string, editType: string, preview: string, oldContent: string, newContent: string) => void

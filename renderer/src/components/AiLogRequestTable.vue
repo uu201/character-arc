@@ -38,6 +38,9 @@ const tokenFields = [
         <tr v-for="(request, index) in requests" :key="index" class="ai-log-request">
           <th scope="row" :title="`模型步骤 ${request.step}`">
             <span class="sequence">{{ index + 1 }}</span>{{ phases[request.phase] }}
+            <small v-if="request.toolCount != null" class="request-size">
+              系统 {{ request.systemChars }} 字符 · {{ request.toolCount }} 个工具定义 {{ request.toolSchemaChars }} 字符 · 结果 {{ request.toolResultChars }} 字符
+            </small>
           </th>
           <td :class="request.status" :title="request.httpStatus ? `HTTP ${request.httpStatus}` : undefined">
             {{ statuses[request.status] }}
@@ -110,6 +113,14 @@ tbody :is(th, td) {
 tbody th, .duration {
   font-weight: 600;
   color: var(--arc-text-primary);
+}
+
+.request-size {
+  display: block;
+  white-space: normal;
+  font-weight: 400;
+  line-height: 1.5;
+  opacity: .8;
 }
 
 .sequence {

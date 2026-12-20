@@ -479,6 +479,48 @@ test('工具轮的进度文字不污染最终答复，步骤用尽时收尾能�
   assert.equal(result.finalText, '未能登记进度。')
 })
 
+test('相同的长工具结果仅发送一次，工作稿变化后仍返回新内容，保留每个调用 ID', async t => {
+  const requests = []
+  const traces = []
+  const draft = '同一段原稿'.repeat(140)
+  const revision = '修订后的段落'.repeat(130)
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const payload = JSON.parse(init.body)
+    requests.push(payload)
+    if (requests.length === 4) return response([chunk({content:'已核实。'}),chunk({},'stop'),'[DONE]'])
+    return response([chunk({tool_calls:[{index:0,id:'read-'+requests.length,type:'function',
+      function:{name:'read_chapter',arguments:'{}'}}]}),chunk({},'tool_calls'),'[DONE]'])
+  })
+  const run = params({onModelRequest: trace => traces.push(trace),tools:[{
+    definition:{name:'read_chapter',description:'读取工作稿',inputSchema:{type:'object',properties:{}}},
+    reuseResult:false,handler:async()=>({content:++reads === 3 ? revision : draft})
+  }]})
+  await runAgent(run.input)
+  const output = requests.at(-1).messages.filter(m=>m.role==='tool')
+  assert.equal(reads,3)
+  assert.deepEqual(output.map(m=>m.tool_call_id),['read-1','read-2','read-3'])
+  assert.equal(output[0].content,draft)
+  assert.match(output[1].content,/read-1/)
+  assert.ok(output[1].content.length<100)
+  assert.equal(output[2].content,revision)
+  assert.equal(traces[0].toolCount,1)
+  assert.equal(traces[0].toolSchemaChars,JSON.stringify(requests[0].tools).length)
+  assert.equal(traces[0].toolResultChars,0)
+  assert.equal(traces.at(-1).toolResultChars,output.reduce((n,m)=>n+m.content.length,0))
+  assert.doesNotMatch(JSON.stringify(traces),/原稿|修订后的段落|test-key/)
+})
+
+test('请求统计兼容 Responses 和 Anthropic，忽略二进制与无效请求', async () => {
+  const {measureRequest} = await import('./model-request-trace.ts')
+  assert.deepEqual(measureRequest(JSON.stringify({instructions:'abc',input:[{type:'function_call_output',output:'中文'}]})),
+    {systemChars:3,toolCount:0,toolSchemaChars:0,toolResultChars:2})
+  assert.equal(measureRequest(JSON.stringify({system:'s',messages:[{role:'user',content:[
+    {type:'tool_result',content:'evidence'},{type:'text',text:'ignored'}]}]})).toolResultChars,8)
+  assert.deepEqual(measureRequest('not json'),{})
+  assert.deepEqual(measureRequest(new Uint8Array([1])),{})
+})
+
 test('失败的工具结果不进入成功缓存，允许下一轮重新执行', async (t) => {
   let requests = 0
   let toolEffects = 0

@@ -417,7 +417,8 @@ export function initStoryStateSchema(db: DatabaseSync): void {
 export function getLatestCharacterStates(
   db: DatabaseSync,
   projectId: string,
-  characterIds: string[]
+  characterIds: string[],
+  throughChapter = Number.MAX_SAFE_INTEGER
 ): CharacterState[] {
   if (!characterIds.length) return []
 
@@ -427,13 +428,13 @@ export function getLatestCharacterStates(
     INNER JOIN (
       SELECT character_id, MAX(chapter_index) as max_ch
       FROM story_character_state
-      WHERE project_id = ? AND character_id IN (${placeholders})
+      WHERE project_id = ? AND chapter_index <= ? AND character_id IN (${placeholders})
       GROUP BY character_id
     ) latest ON cs.character_id = latest.character_id AND cs.chapter_index = latest.max_ch
     WHERE cs.project_id = ?
   `)
 
-  const rows = stmt.all(projectId, ...characterIds, projectId) as Array<Record<string, unknown>>
+  const rows = stmt.all(projectId, throughChapter, ...characterIds, projectId) as Array<Record<string, unknown>>
   return rows.map((row) => ({
     characterId: String(row.character_id),
     chapterIndex: Number(row.chapter_index),
@@ -591,7 +592,7 @@ export function applyStateDelta(
 
   // Character state updates
   for (const charUpdate of normalizedDelta.characters_updated) {
-    const existing = getLatestCharacterStates(db, projectId, [charUpdate.character_id])
+    const existing = getLatestCharacterStates(db, projectId, [charUpdate.character_id], chapterIndex)
     const prev = existing[0]
 
     const id = uid()

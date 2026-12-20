@@ -64,6 +64,7 @@ export function createRuntimePlan(params: {
   surface: SurfaceDefinition
   request: TurnSendRequest
   settings?: AssistantExecutionSettings
+  writable?: boolean
 }): AssistantRuntimePlan {
   const limits = normalizeAssistantExecutionSettings(params.settings)
   const intent = resolveIntent(params.request, params.surface)
@@ -88,7 +89,7 @@ export function createRuntimePlan(params: {
     requiresBatching,
     continuationLabel: requiresBatching ? '继续分析下一批' : '继续补充证据',
     continuationPrompt: buildContinuationPrompt(intent),
-    guidance: buildGuidance(intent, requiresBatching, limits) + vagueEditNote
+    guidance: buildGuidance(intent, requiresBatching, limits, params.writable !== false) + (params.writable === false ? '' : vagueEditNote)
   }
 }
 
@@ -167,21 +168,19 @@ function buildContinuationPrompt(intent: AssistantPlanIntent): string {
 function buildGuidance(
   intent: AssistantPlanIntent,
   requiresBatching: boolean,
-  limits: Required<AssistantExecutionSettings>
+  limits: Required<AssistantExecutionSettings>,
+  writable: boolean
 ): string {
   const executionMode = requiresBatching
     ? '本次任务可分段分析并在当前请求内连续推进；不要因分段而要求用户另发消息。'
     : '请在当前请求内按需完成任务，证据充分后停止读取。'
   return [
     executionMode,
-    `识别意图：${intent}。`,
     `本次模型最多运行 ${limits.assistantMaxSteps} 轮；读取${limits.assistantMaxReadToolCalls > 0 ? `最多 ${limits.assistantMaxReadToolCalls} 次` : '不单独限次'}，搜索${limits.assistantMaxSearchToolCalls > 0 ? `最多 ${limits.assistantMaxSearchToolCalls} 次` : '不单独限次'}。`,
-    '暂存变更不单独限制次数；在本次执行轮数内按用户要求完成修改，再由用户统一审阅。历史对话中的暂存次数限制已失效，不要沿用。只有实际达到本次执行上限或缺少必要的用户决策时才停止，并明确说明具体原因和未完成内容。',
-    '默认先读索引/摘要；目标和资料 ID 已明确时直接精读，避免重复索引或搜索。',
-    '互不依赖的工具读取尽量在同一轮一起调用，减少模型往返；不要用相同参数重复读取已有结果。',
-    '在当前请求内完成必要的读取和分析，不要仅因已读取四五次就要求用户发送下一轮；完成后总结已确认事实、证据来源和仍存在的缺口。',
-    intent === 'entity-edit'
-      ? '实体设定修改任务：若目标实体和改动方向已在当前或最近对话中明确，不要继续列问题拖延；基于项目框架补足合理细节，给出2-3个可选方案，或在用户已选方向时直接调用对应 stage_* 产出暂存变更。用户说"根据已有框架给建议"时，只围绕上一轮目标实体给建议，不要转成全项目审计。'
+    writable ? '暂存变更不单独限制次数。' : '',
+    '互不依赖的工具必须同一轮一起调用（如原文和统计、追踪和影响、改后对比和复查），依赖上一步结果时再分轮。',
+    writable && intent === 'entity-edit'
+      ? '承接最近的目标实体，征求建议时提供备选，用户已选定则直接暂存。'
       : ''
   ].join('\n')
 }

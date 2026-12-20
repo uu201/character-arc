@@ -47,6 +47,7 @@ export function createKnowledgeTools(opts: KnowledgeToolFactoryOptions): Tool[] 
   const maxContent = opts.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS
   const maxDocuments = opts.maxDocuments ?? DEFAULT_MAX_DOCUMENTS
   let savedCount = 0
+  let inFlight = 0
 
   const knowledgeSaveDocument: Tool = {
     definition: {
@@ -94,7 +95,7 @@ export function createKnowledgeTools(opts: KnowledgeToolFactoryOptions): Tool[] 
     },
     async handler(input) {
       try {
-        if (savedCount >= maxDocuments) {
+        if (savedCount + inFlight >= maxDocuments) {
           return err(`已达本次任务的落库上限 ${maxDocuments} 份。请整合后再保存或终止任务。`)
         }
         const title = String(input.title ?? '').trim()
@@ -150,12 +151,18 @@ export function createKnowledgeTools(opts: KnowledgeToolFactoryOptions): Tool[] 
           ...(Object.keys(metadata).length > 0 ? { metadata } : {})
         }
 
-        const savedId = await opts.collectDocument(draft)
-        savedCount += 1
+        let savedId: string | void
+        inFlight++
+        try {
+          savedId = await opts.collectDocument(draft)
+          savedCount++
+        } finally {
+          inFlight--
+        }
 
         return ok([
           `已落库第 ${savedCount} 份知识文档：${title}（${sourceType}，${content.length} 字${savedId ? `，ID: ${savedId}` : ''}）。`,
-          '继续保存其余维度的知识，或如果已经覆盖完所有需要拆解的内容，直接给出最终回复结束本次任务。'
+          savedCount >= maxDocuments ? '本轮归档已达上限。' : '继续保存其余维度的知识，或如果已经覆盖完所有需要拆解的内容，直接给出最终回复结束本次任务。'
         ].join('\n'))
       } catch (error) {
         return err(error instanceof Error ? error.message : String(error))

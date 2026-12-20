@@ -3,39 +3,56 @@ import type { ModelMessage } from 'ai'
 const PROJECT_EVIDENCE_BUDGET = 18000
 const RECENT_TOOL_BATCHES = 2
 const EXCERPT_NOTICE = '【较早的搜索结果已缩短，以下保留条目来源和命中原文。需要更多上下文时可按条目 ID 精读。】'
+type ToolPart = Extract<ModelMessage, { role: 'tool' }>['content'][number]
 
-/** Rewrite only the provider payload. The original results remain available for rereads. */
-export function compactProjectToolResults(messages: ModelMessage[], excerpts: ReadonlyMap<string, string>): ModelMessage[] {
-  if (!excerpts.size) return messages
+function body(part: ToolPart): string {
+  if (part.type !== 'tool-result') return ''
+  const out = part.output
+  return (out.type === 'text' || out.type === 'json') && typeof out.value === 'string' ? out.value : ''
+}
 
-  const evidenceText = (part: Extract<ModelMessage, { role: 'tool' }>['content'][number]): string => {
-    if (part.type !== 'tool-result') return ''
-    if (part.toolName !== 'search_project') return ''
-    const output = part.output
-    return (output.type === 'text' || output.type === 'json') && typeof output.value === 'string' ? output.value : ''
+// Compare actual output, never infer equivalence from arguments. This keeps working drafts observable.
+export function makeResultReferences() {
+  const seen = new Map<string, string>()
+  return (name: string, text: string, id: string): string => {
+    if (text.length < 256) return text
+    const key = name + '\n' + text
+    const original = seen.get(key)
+    if (original) return '结果与 ' + original + ' 完全相同。'
+    seen.set(key, id)
+    return text
   }
+}
 
+/** Project only the outgoing payload. Never mutate stored results or remove a call/result pair. */
+export function compactProjectToolResults(messages: ModelMessage[], excerpts: ReadonlyMap<string, string>): ModelMessage[] {
   const batches: number[] = []
   let retainedChars = 0
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'tool') continue
     batches.push(index)
-    for (const part of message.content) retainedChars += evidenceText(part).length
+    for (const part of message.content) {
+      if (part.type === 'tool-result' && part.toolName === 'search_project') retainedChars += body(part).length
+    }
   }
+  if (!batches.length) return messages
   const firstRecentBatch = batches.at(-RECENT_TOOL_BATCHES) ?? 0
-  if (batches.length <= RECENT_TOOL_BATCHES || retainedChars <= PROJECT_EVIDENCE_BUDGET) return messages
-
+  const reference = makeResultReferences()
   return messages.map((message, index) => {
-    if (message.role !== 'tool' || index >= firstRecentBatch || retainedChars <= PROJECT_EVIDENCE_BUDGET) return message
-    const content = message.content.map((part) => {
-      const text = evidenceText(part)
-      if (part.type !== 'tool-result' || !text || retainedChars <= PROJECT_EVIDENCE_BUDGET) return part
-      const source = excerpts.get(part.toolCallId)
-      if (!source) return part
-      const excerpt = EXCERPT_NOTICE + '\n\n' + source
-      if (excerpt.length >= text.length) return part
-      retainedChars -= text.length - excerpt.length
-      return { ...part, output: { type: 'text' as const, value: excerpt } }
+    if (message.role !== 'tool') return message
+    const content = message.content.map(part => {
+      const text = body(part)
+      if (part.type !== 'tool-result' || !text) return part
+      let projected = text
+      if (part.toolName === 'search_project' && index < firstRecentBatch && retainedChars > PROJECT_EVIDENCE_BUDGET) {
+        const source = excerpts.get(part.toolCallId)
+        const excerpt = source && EXCERPT_NOTICE + '\n\n' + source
+        if (excerpt && excerpt.length < text.length) projected = excerpt
+      }
+      projected = reference(part.toolName, projected, part.toolCallId)
+      if (projected === text) return part
+      if (part.toolName === 'search_project') retainedChars -= text.length - projected.length
+      return { ...part, output: { type: 'text' as const, value: projected } }
     })
     return { ...message, content }
   })

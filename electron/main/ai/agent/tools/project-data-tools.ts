@@ -51,54 +51,57 @@ const ENTITY_TYPE_SET = new Set<string>(ENTITY_TYPES)
 const SETTING_PAGE_SIZE = 15000
 const SETTING_FULL_READ_LIMIT = 60000
 
-export function createProjectDataTools(): Tool[] {
+type GetChapterDraft = (id: string) => { content: string } | undefined
+
+export function createProjectDataTools(getDraft?: GetChapterDraft): Tool[] {
   const readProjectData: Tool = {
+    reuseResult: getDraft ? false : undefined,
     definition: {
       name: 'read_project_data',
-      description: 'Read current project data by module. Omit entity_type for an index. For characters and worldview, use entity_id or an exact entity_title to read the card text directly. Use read_full when the whole card is needed. Follow Next content_offset for remaining text and Next offset for remaining rows. Use available_deconstructions for the public reference-work library.',
+      description: '按模块读资料，省略模块返回索引。公开拆书库用 available_deconstructions。',
       inputSchema: {
         type: 'object',
         properties: {
           entity_type: {
             type: 'string',
             enum: [...ENTITY_TYPES],
-            description: 'The project data module to read. Omit to get an index.'
+            description: '项目模块。'
           },
           entity_id: {
             type: 'string',
-            description: 'Optional. Read a single entity by ID when supported.'
+            description: '按 ID 精读。'
           },
           entity_title: {
             type: 'string',
-            description: 'For characters or worldview, read a single card by exact character name or entry title when its ID is unknown.'
+            description: '人物或世界观卡的准确名称。'
           },
           read_full: {
             type: 'boolean',
-            description: 'For a single character or worldview card, automatically read pages from content_offset, up to 60000 chars per call. Only use when the whole card is needed. If Next content_offset is returned, continue from there to finish. content_limit only applies to single-page reads.'
+            description: '单张人物或世界观卡全文，最多60000字，按 Next content_offset 续读。'
           },
           summary_only: {
             type: 'boolean',
-            description: 'Optional. A specific entity defaults to a detail read. Set true if you only need a summary. Module lists serve as previews in the assistant.'
+            description: '只读摘要。列表仅含预览。'
           },
           limit: {
             type: 'integer',
-            description: 'Optional. Limit how many rows are returned when reading a full module.'
+            description: '每页条数，最多20。'
           },
           offset: {
             type: 'integer',
-            description: 'Optional. Zero-based row offset for pagination. When a result includes Next offset, pass that value here to read the next page.'
+            description: '按 Next offset 翻页。'
           },
           content_offset: {
             type: 'integer',
-            description: 'Optional. Zero-based character offset for long entity content when a targeted read returns Next content_offset.'
+            description: '条目正文字偏移。'
           },
           content_limit: {
             type: 'integer',
-            description: 'Optional. Character window size for long entity content. Defaults to 15000 where windowing is supported and is capped at 30000.'
+            description: '单页默认15000，最大30000。'
           },
           doc_key: {
             type: 'string',
-            description: 'Optional. For workflow_documents, read a specific document by doc_key.'
+            description: '创作记忆文档键。'
           }
         }
       }
@@ -147,6 +150,7 @@ export function createProjectDataTools(): Tool[] {
 
         return ok(await readEntities(ctx.projectId, {
           type: entityType as EntityType,
+          getDraft,
           entityId,
           summaryOnly,
           limit,
@@ -280,6 +284,7 @@ async function buildIndex(projectId: string): Promise<string> {
 }
 
 type ReadEntitiesOptions = {
+  getDraft?: GetChapterDraft
   type: EntityType
   entityId: string
   summaryOnly: boolean
@@ -509,7 +514,7 @@ async function readEntities(projectId: string, options: ReadEntitiesOptions): Pr
       if (entityId) {
         const row = db.prepare('SELECT id, title, summary, status, word_target, content, sort_order FROM chapters WHERE id = ? AND project_id = ?').get(entityId, projectId) as Record<string, unknown> | undefined
         if (!row) return `Chapter not found: ${entityId}`
-        const content = stripHtml(String(row.content ?? ''))
+        const content = stripHtml(options.getDraft?.(String(row.id))?.content ?? String(row.content ?? ''))
         if (summaryOnly) {
           return [
             `# ${String(row.title)}`,
@@ -543,7 +548,7 @@ async function readEntities(projectId: string, options: ReadEntitiesOptions): Pr
       const body = summaryOnly
         ? limitedRows.map((row) => `- [${String(row.id)}] ${String(row.title)} (${String(row.status)}): ${truncateText(String(row.summary ?? ''), 140)}`).join('\n')
         : limitedRows.map((row) => {
-            const content = stripHtml(String(row.content ?? ''))
+            const content = stripHtml(options.getDraft?.(String(row.id))?.content ?? String(row.content ?? ''))
             return `# ${String(row.title)} (${String(row.status)})\nSummary: ${String(row.summary || '(none)')}\n\nContent preview (first 1200 chars; for full content, read this entity_id with content_offset/content_limit or use read_chapter):\n${truncateText(content, 1200)}`
           }).join('\n\n---\n\n')
       return withLimitNote(body, rows.length, limit, offset)

@@ -244,7 +244,8 @@ export async function searchProjectData(
   query: string | readonly string[],
   scope?: string[],
   maxResults = 10,
-  resultOffset = 0
+  resultOffset = 0,
+  chapterContent?: (id: string, html: string) => string
 ): Promise<{ results: SearchResult[]; total: number }> {
   const queries = [...new Set((typeof query === 'string' ? [query] : query)
     .map((term) => term.trim().toLowerCase()).filter(Boolean))]
@@ -372,7 +373,8 @@ export async function searchProjectData(
       const id = String(row.id)
       const title = String(row.title)
       const summary = String(row.summary ?? '')
-      const content = stripHtmlTags(String(row.content ?? ''))
+      const html = String(row.content ?? '')
+      const content = stripHtmlTags(chapterContent?.(id, html) ?? html)
       collect('chapters', id, title, [summary, content])
     }
   }

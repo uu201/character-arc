@@ -132,7 +132,7 @@ export type TurnEvent =
   | { kind: 'reasoning'; seq: number; delta: string }
   | { kind: 'chunk'; seq: number; delta: string }
   | { kind: 'tool_use_start'; seq: number; toolUseId: string; toolName: string; args: Record<string, unknown> }
-  | { kind: 'tool_result'; seq: number; toolUseId: string; content: string; isError: boolean; durationMs: number }
+  | { kind: 'tool_result'; seq: number; toolUseId: string; content: string; isError: boolean; durationMs: number; outputChars?: number }
   | { kind: 'staged_change'; seq: number; changeId: string; toolUseId?: string }
   | { kind: 'staged_change_updated'; seq: number; changeId: string; status: StagedChangeStatus }
   | { kind: 'agent_status'; seq: number; message: string }
@@ -324,11 +324,11 @@ export type PermissionMatrix = Readonly<Record<SurfaceId, readonly ToolMatcher[]
  * 用 `*` 通配简化维护；后续新增工具时按前缀自动生效。
  */
 export const DEFAULT_PERMISSION_MATRIX: PermissionMatrix = {
-  'global-page': ['read_*', 'search_*', 'list_*', 'stage_*', 'skill_*', 'knowledge_*'],
-  'global-panel': ['read_*', 'search_*', 'list_*', 'stage_*', 'skill_*', 'knowledge_*'],
+  'global-page': ['read_*', 'search_*', 'list_*', 'trace_entity', 'compare_chapters', 'get_writing_statistics', 'check_continuity', 'analyze_change_impact', 'stage_*', 'skill_*', 'knowledge_*'],
+  'global-panel': ['read_*', 'search_*', 'list_*', 'trace_entity', 'compare_chapters', 'get_writing_statistics', 'check_continuity', 'analyze_change_impact', 'stage_*', 'skill_*', 'knowledge_*'],
   // 章节助手默认仍只写当前正文，但允许用户明确要求时暂存世界观设定变更。
   // `stage_worldview` 内部仍要求用户确认后才提交，且不影响章节正文的写作边界。
-  'chapter-panel': ['read_*', 'search_*', 'list_*', 'stage_chapter_edit', 'stage_worldview', 'skill_*', 'knowledge_*'],
+  'chapter-panel': ['read_*', 'search_*', 'list_*', 'trace_entity', 'compare_chapters', 'get_writing_statistics', 'check_continuity', 'analyze_change_impact', 'stage_chapter_edit', 'stage_worldview', 'skill_*'],
   'inline-selection': ['read_chapter', 'stage_chapter_edit']
 } as const
 

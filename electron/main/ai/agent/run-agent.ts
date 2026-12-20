@@ -11,7 +11,7 @@ import { isAiConnectionInterruptedError } from '../error-message'
 import { resolveSamplingOptions } from '../request-options'
 import { isCodexCliProvider } from '@shared/ai-provider-catalog'
 import { runCodexToolAgent } from './codex-tool-bridge'
-import { compactProjectToolResults } from './tool-result-context'
+import { compactProjectToolResults, makeResultReferences } from './tool-result-context'
 import { createModelRequestTrace } from './model-request-trace'
 
 export type RunAgentParams = {
@@ -153,7 +153,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
         if (cached !== undefined) {
           const result = await cached
           if (result.contextExcerpt) toolContextExcerpts.set(toolCallId, result.contextExcerpt)
-          return `（此调用「${t.definition.name}」已用相同参数执行过，结果见上文，无需重复调用。请基于已有结果继续。）\n\n${result.content}`
+          return result.content
         }
         // 在执行结束前缓存 Promise，同轮并发的重复调用也只执行一次。
         const execution = (async () => {
@@ -193,7 +193,7 @@ export async function runAgent(params: RunAgentParams): Promise<RunAgentResult> 
     const content = errored
       ? String(event.error ?? '')
       : typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? '')
-    params.handlers.onToolResult(id, event.toolCall.toolName, content.slice(0, 800), errored, durationMs)
+    params.handlers.onToolResult(id, event.toolCall.toolName, content.slice(0, 800), errored, durationMs, content.length)
     toolCalls.push({
       tool: event.toolCall.toolName,
       args: (event.toolCall.input as Record<string, unknown>) ?? {},
@@ -399,11 +399,12 @@ async function synthesizeFinalAnswer(
 ): Promise<{ text: string; usage?: AiRunUsage }> {
   params.handlers.onAgentStatus('正在整理最终答案...', params.maxSteps ?? 8, params.maxSteps ?? 8)
 
+  const reference = makeResultReferences()
   const observationText = observations.length > 0
     ? observations.map((item, index) => [
         `### 工具结果 ${index + 1}：${item.tool}`,
         `参数：${stableStringify(item.args)}`,
-        item.content
+        reference(item.tool, item.content, `结果 ${index + 1}`)
       ].join('\n')).join('\n\n')
     : '工具已执行，但没有返回可用结果。'
 

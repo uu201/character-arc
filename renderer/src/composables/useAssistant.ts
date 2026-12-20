@@ -60,6 +60,7 @@ export interface AssistantToolCallView {
   status: 'running' | 'ok' | 'error'
   resultPreview?: string
   durationMs?: number
+  outputChars?: number
 }
 
 export type AssistantMessageBlock =
@@ -85,6 +86,7 @@ export interface AssistantMessageView {
   toolCalls: AssistantToolCallView[]
   flowBlocks: AssistantMessageBlock[]
   stagedChangeIds: string[]
+  taskProgress?: string
   resumable?: {
     label: string
     prompt: string
@@ -324,6 +326,7 @@ export function useAssistant(options: UseAssistantOptions) {
     toolCalls: AssistantToolCallView[]
     flowBlocks: AssistantMessageBlock[]
     stagedChangeIds: string[]
+    taskProgress?: string
     resumable?: AssistantMessageView['resumable']
     finalError?: string
     activityText?: string
@@ -334,6 +337,7 @@ export function useAssistant(options: UseAssistantOptions) {
   } {
     let assistantMessage = ''
     let reasoning = ''
+    let taskProgress: string | undefined
     const toolCalls: AssistantToolCallView[] = []
     let flowBlocks: AssistantMessageBlock[] = []
     const toolById = new Map<string, AssistantToolCallView>()
@@ -416,6 +420,7 @@ export function useAssistant(options: UseAssistantOptions) {
             existing.status = evt.isError ? 'error' : 'ok'
             existing.resultPreview = evt.content.slice(0, 200)
             existing.durationMs = evt.durationMs
+            existing.outputChars = evt.outputChars
           }
           break
         }
@@ -433,6 +438,7 @@ export function useAssistant(options: UseAssistantOptions) {
         case 'task_checkpoint': {
           const steps = evt.checkpoint.steps
           const stagedCount = steps.filter((step) => step.status === 'staged').length
+          taskProgress = steps.filter(s => s.status !== 'pending').length + '/' + steps.length
           const unchangedCount = steps.filter((step) => step.status === 'unchanged').length
           activityText = `任务进度：已暂存 ${stagedCount}/${steps.length} 项${unchangedCount ? `，${unchangedCount} 项正文无变化` : ''}`
           break
@@ -493,7 +499,7 @@ export function useAssistant(options: UseAssistantOptions) {
         : item
     ))
     if (toolCalls.some((call) => call.status === 'running')) phase = 'tools'
-    return { assistantMessage, reasoning, toolCalls, flowBlocks, stagedChangeIds, resumable, finalError, activityText, phase, skillReceipt, skillMode, userInput, workflowSteps: [...workflowSteps.values()] }
+    return { assistantMessage, reasoning, toolCalls, flowBlocks, stagedChangeIds, taskProgress, resumable, finalError, activityText, phase, skillReceipt, skillMode, userInput, workflowSteps: [...workflowSteps.values()] }
   }
 
   const messages = computed<AssistantMessageView[]>(() => {
@@ -520,6 +526,7 @@ export function useAssistant(options: UseAssistantOptions) {
         toolCalls: folded.toolCalls,
         flowBlocks,
         stagedChangeIds: folded.stagedChangeIds,
+        taskProgress: folded.taskProgress,
         resumable: folded.resumable,
         status,
         error: folded.finalError,
