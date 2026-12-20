@@ -1,0 +1,104 @@
+import type { AssistantTaskCheckpoint, StagedChangeKind } from '@shared/assistant-runtime'
+import type { ProjectReadRange } from '../agent/tools/types'
+import type { ProjectWorkspaceSnapshot } from './providers/shared'
+
+const COLLECTIONS = [
+  { kind: 'character', words: '人物卡|人设卡|角色卡|人物设定|角色设定|人设|人物|角色', key: 'characters', label: '人设卡' },
+  { kind: 'worldview', words: '世界观卡|世界观条目|世界观设定|世界观', key: 'worldviewEntries', label: '世界观卡' },
+  { kind: 'organization', words: '组织设定|势力设定|组织|势力', key: 'organizations', label: '组织' },
+  { kind: 'chapter', words: '已写章节|章节正文|章节', key: 'chapters', label: '章节' },
+  { kind: 'outline', words: '大纲节点|章节大纲', key: 'outlineItems', label: '大纲节点' },
+  { kind: 'inspiration', words: '灵感卡|灵感条目', key: 'inspirationEntries', label: '灵感' },
+  { kind: 'plot_thread', words: '剧情线索|伏笔', key: 'plotThreads', label: '剧情线索' }
+] as const
+
+type Target = { kind: StagedChangeKind; id: string; title: string }
+export type BatchGoals = {
+  reading?: Target[]
+  writing?: { minimum: number; targets: Target[]; kind?: StagedChangeKind }
+}
+
+function countFromText(value: string): number {
+  if (/^\d+$/.test(value)) return Number(value)
+  const digits = '零一二三四五六七八九'
+  if (/^[一二两三四五六七八九]$/.test(value)) return value === '两' ? 2 : digits.indexOf(value)
+  const [tens, units] = value.split('十')
+  return units === undefined ? 0 : 10 * (tens ? digits.indexOf(tens) : 1) + (units ? digits.indexOf(units) : 0)
+}
+
+export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceSnapshot): BatchGoals {
+  const goal = message.replace(/\s+/g, '')
+  const targetsFor = (collection: typeof COLLECTIONS[number]): Target[] => (workspace?.[collection.key] ?? []).map((row) => ({
+    kind: collection.kind, id: row.id, title: collection.label + '【' + ('name' in row ? row.name : row.title) + '】'
+  }))
+  const all = (words: string) => {
+    const match = new RegExp('(?:所有|全部|每一?[张条个章位])(?:的)?(?:' + words + ')').exec(goal)
+    return match !== null && !/^(?:中|里)/.test(goal.slice(match.index + match[0].length))
+  }
+  const readClause = goal.split(/[。！？，；]/).find((part) => /通读|读完|完整读取|逐[张条个]读|读一遍/.test(part))
+  const cardCollections = COLLECTIONS.slice(0, 2)
+  const readAllCards = readClause && /所有|全部|每[张条]|两类|都(?:读完|通读)|(?:通读|读完)(?:人设卡|人物卡|角色卡|世界观卡)(?:和|与|及|、|$)/.test(readClause)
+  const reading = readClause && readAllCards && workspace
+    ? cardCollections.filter(({ words }) => new RegExp(words).test(readClause)) : []
+
+  const action = /新增|创建|生成|录入|补充|补上|补齐|统一|调整|修改|更新|润色|改写|重写|替换|删除|移除/
+  const countMatch = goal.match(new RegExp('(?:' + action.source + ')(?:一下|为我)?(\\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])[张条个篇位章]([^。！？，；]*)'))
+  const explicitCount = countMatch ? countFromText(countMatch[1]) : 0
+  const countedKind = countMatch ? COLLECTIONS.find(({ words }) => new RegExp('^(?:' + words + ')').test(countMatch[2]))?.kind : undefined
+  const writes = action.test(goal) && !/只(?:给|要|讨论)|仅(?:讨论|给出建议)|不要(?:修改|暂存|写入)|(?:修改|调整|改写)建议/.test(goal)
+  const wholeCollections = writes && !/新增|创建|生成|录入/.test(goal) && !/根据|参照|参考|按.*(?:分析|检查)/.test(goal)
+    ? COLLECTIONS.filter(({ words }) => all(words)) : []
+  const targets = wholeCollections.flatMap(targetsFor)
+  const chapterRefs = new Set(goal.match(/第[零一二两三四五六七八九十百\d]+章/g))
+  const batch = writes && (wholeCollections.length > 0 || explicitCount >= 2 || chapterRefs.size >= 2 || /批量|分别|逐[一条个张章]/.test(goal))
+  return {
+    reading: reading.length ? reading.flatMap(targetsFor) : undefined,
+    writing: batch ? { targets, kind: countedKind, minimum: Math.max(explicitCount, chapterRefs.size, targets.length || 2) } : undefined
+  }
+}
+
+export function missingBatchPlan(goal: BatchGoals['writing'], checkpoint: AssistantTaskCheckpoint): string | undefined {
+  if (!goal) return undefined
+  const missing = goal.targets.filter((target) => !checkpoint.steps.some((step) => step.kind === target.kind && step.entityId === target.id))
+  if (missing.length) return '清单缺少 ' + missing.length + ' 个目标，请按真实 ID 登记：' + missing.slice(0, 12).map((target) => target.title + '（' + target.id + '）').join('、')
+  const eligibleSteps = checkpoint.steps.filter((step) => !goal.kind || step.kind === goal.kind)
+  const distinct = new Set(eligibleSteps.map((step) => JSON.stringify([step.kind, step.entityId ?? step.entityTitle])))
+  if (distinct.size < goal.minimum) return '应先登记至少 ' + goal.minimum + ' 个不同目标，当前登记 ' + distinct.size + ' 个。'
+  return undefined
+}
+
+export class BatchReadCoverage {
+  private readonly reads = new Map<string, { total: number; spans: Array<[number, number]> }>()
+  private readonly targets: Target[]
+
+  constructor(targets: Target[]) {
+    this.targets = targets
+  }
+
+  record(range: ProjectReadRange): void {
+    const key = range.kind + ':' + range.id
+    const previous = this.reads.get(key)
+    const spans = previous?.total === range.total ? previous.spans : []
+    this.reads.set(key, { total: range.total, spans: [...spans, [range.start, range.end]] })
+  }
+
+  private unread(target: Target): string | undefined {
+    const read = this.reads.get(target.kind + ':' + target.id)
+    if (!read) return target.title + '（未读正文）'
+    let end = 0
+    for (const [start, nextEnd] of [...read.spans].sort((a, b) => a[0] - b[0])) {
+      if (start > end) break
+      end = Math.max(end, nextEnd)
+    }
+    if (end < read.total) return target.title + '（连续覆盖 ' + end + '/' + read.total + ' 字符）'
+    return undefined
+  }
+
+  summary(): { complete: boolean; text: string } {
+    const missing = this.targets.map((target) => this.unread(target)).filter(Boolean)
+    const complete = missing.length === 0
+    const details = missing.slice(0, 15).join('、') + (missing.length > 15 ? '等 ' + missing.length + ' 条' : '')
+    return { complete, text: '【通读核验】已完整覆盖 ' + (this.targets.length - missing.length) + '/' + this.targets.length + ' 条。'
+      + (complete ? '' : '仍有未读正文或缺段：' + details + '。') }
+  }
+}

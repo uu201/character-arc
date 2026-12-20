@@ -110,11 +110,13 @@ function coerceLightweightArgs(
   const next = { ...args }
   if (toolName === 'read_project_data') {
     const entityType = String(next.entity_type ?? '').trim()
-    const hasPreciseTarget = Boolean(String(next.entity_id ?? '').trim() || String(next.doc_key ?? '').trim()
-      || (entityType === 'worldview' && typeof next.entity_title === 'string' && next.entity_title.trim()))
-    const isTargetedRead = hasPreciseTarget && (entityType === 'chapters' || entityType === 'worldview')
-    if (!isTargetedRead && (!hasPreciseTarget || !plan.allowFullProjectModuleRead)) {
-      if (next.summary_only !== false || !hasPreciseTarget) next.summary_only = true
+    const isSettingModule = entityType === 'characters' || entityType === 'worldview'
+    const hasId = typeof next.entity_id === 'string' && Boolean(next.entity_id.trim())
+    const hasSettingTitle = isSettingModule && typeof next.entity_title === 'string' && Boolean(next.entity_title.trim())
+    const hasDocumentKey = entityType === 'workflow_documents' && typeof next.doc_key === 'string' && Boolean(next.doc_key.trim())
+    const hasTarget = Boolean(entityType) && (hasId || hasSettingTitle || hasDocumentKey)
+    if (!hasTarget) {
+      next.summary_only = true
       if (typeof next.limit !== 'number' && entityType !== 'outline') next.limit = plan.defaultReadLimit
     }
   }

@@ -12,7 +12,6 @@ export interface AssistantRuntimePlan {
   maxSearchToolCalls: number
   defaultReadLimit: number
   allowFullChapterRead: boolean
-  allowFullProjectModuleRead: boolean
   requiresBatching: boolean
   continuationLabel: string
   continuationPrompt: string
@@ -85,7 +84,6 @@ export function createRuntimePlan(params: {
     maxSearchToolCalls: limits.assistantMaxSearchToolCalls,
     defaultReadLimit: requiresBatching ? 5 : 3,
     allowFullChapterRead: isEdit || params.surface.scope === 'selection' || params.surface.scope === 'project',
-    allowFullProjectModuleRead: false,
     requiresBatching,
     continuationLabel: requiresBatching ? '继续分析下一批' : '继续补充证据',
     continuationPrompt: buildContinuationPrompt(intent),

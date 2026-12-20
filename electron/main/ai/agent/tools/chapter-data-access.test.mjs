@@ -33,6 +33,7 @@ const { createCommitter } = await import('../../runtime-v2/committer.ts')
 const prepare = (sql) => db.prepare?.(sql) ?? db.prepareSync(sql)
 
 db.exec(`
+  CREATE TABLE characters (id TEXT PRIMARY KEY, project_id TEXT, name TEXT, role TEXT, description TEXT);
   CREATE TABLE worldview_entries (id TEXT, project_id TEXT, title TEXT, content TEXT, sort_order INTEGER DEFAULT 0);
 
   CREATE TABLE chapters (
@@ -152,6 +153,28 @@ test('世界观可按准确标题直接精读，全文跨页拼接保留末尾�
   assert.match((await read.handler({ ...target, entity_id: 'moon-rule' }, ctx)).content, /entity_id: moon-rule/)
 })
 
+test('项目搜索按命中翻页，优先保留精确匹配并补查同义词', async () => {
+  const insert = prepare('INSERT INTO worldview_entries (id, project_id, title, content) VALUES (?, ?, ?, ?)')
+  for (let i = 0; i < 21; i += 1) insert.run('exact-' + i, 'paged-search', '旅行服', '穿灰色披风。')
+  insert.run('synonym', 'paged-search', '冬季制服', '甲'.repeat(1800) + '系好领口的墨蓝色斗篷。')
+  const search = createChapterTools({ currentChapterId: '' }).find((tool) => tool.definition.name === 'search_project')
+  const ctx = { projectId: 'paged-search' }
+  const args = { query: '披风', scope: ['worldview'], max_results: 20 }
+  const first = await search.handler(args, ctx)
+  assert.match(first.content, /Found 22 result\(s\)/)
+  assert.match(first.content, /Next result_offset: 20/)
+  assert.doesNotMatch(first.content, /entity_id: synonym/)
+  const partial = await search.handler({ ...args, output_limit: 200 }, ctx)
+  assert.match(partial.content, /Next output_offset: 200/)
+  assert.doesNotMatch(partial.content, /Next result_offset/)
+  const last = await search.handler({ ...args, result_offset: 20 }, ctx)
+  assert.match(last.content, /Showing 21-22/)
+  assert.match(last.content, /entity_id: synonym\nsnippet: .*墨蓝色斗篷/s)
+  assert.doesNotMatch(last.content, /Next result_offset/)
+  const getIds = (result) => [...result.content.matchAll(/entity_id: (\S+)/g)].map((match) => match[1])
+  assert.equal(new Set([...getIds(first), ...getIds(last)]).size, 22)
+})
+
 test('超长世界观达到单次上限时只报告已读范围，续读无遗漏', async () => {
   const content = '甲'.repeat(59999) + '乙丙丁'
   prepare('INSERT INTO worldview_entries (id, project_id, title, content) VALUES (?, ?, ?, ?)')
@@ -166,6 +189,39 @@ test('超长世界观达到单次上限时只报告已读范围，续读无遗�
   assert.match(remainder.content, /第 60001–60002 \/ 60002 字符，已读到末尾/)
   assert.doesNotMatch(remainder.content, /Next content_offset/)
   assert.equal(first.content.split('\n\n')[1] + remainder.content.split('\n\n')[1], content)
+})
+
+test('人物卡按姓名或 ID 精读，翻页后能读到末尾服饰设定', async () => {
+  const insert = prepare('INSERT INTO characters (id, project_id, name, role, description) VALUES (?, ?, ?, ?, ?)')
+  const tail = '服饰设定：冬天穿墨蓝色斗篷。'
+  const description = '设'.repeat(60120) + '\n\n' + tail
+  insert.run('song', 'read-characters', '宋砚', '刑部官员', description)
+  insert.run('foreign-song', 'other-project', '宋砚', '', '其他项目的人物卡')
+  const [read] = createProjectDataTools()
+  const ctx = { projectId: 'read-characters' }
+  const target = { entity_type: 'characters', entity_title: '宋砚' }
+
+  const single = await read.handler(target, ctx)
+  assert.match(single.content, /宋砚 \(刑部官员\)\nentity_id: song/)
+  assert.match(single.content, /Next content_offset: 15000/)
+
+  const first = await read.handler({ ...target, read_full: true }, ctx)
+  assert.match(first.content, /Next content_offset: 60000/)
+  assert.doesNotMatch(first.content, /已读完全文|服饰设定/)
+
+  const last = await read.handler({ entity_type: 'characters', entity_id: 'song', content_offset: 60000 }, ctx)
+  assert.match(last.content, /已读到末尾/)
+  assert.doesNotMatch(last.content, /Next content_offset/)
+  const cardText = (result) => result.content.slice(result.content.indexOf('\n\n') + 2)
+  assert.equal(cardText(first) + cardText(last), description)
+
+  const summary = await read.handler({ ...target, summary_only: true }, ctx)
+  assert.match(summary.content, /^人物卡摘要预览/)
+  assert.doesNotMatch(summary.content, /服饰设定/)
+
+  insert.run('same-name', 'read-characters', '宋砚', '', '同名人物')
+  assert.equal((await read.handler(target, ctx)).isError, true)
+  assert.match((await read.handler({ ...target, entity_id: 'song' }, ctx)).content, /entity_id: song/)
 })
 
 function countVersions(chapterId) {

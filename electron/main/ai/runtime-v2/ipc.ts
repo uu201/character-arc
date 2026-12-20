@@ -58,6 +58,7 @@ export type ResolveTurnExecutionPlan = (params: {
    * 让 `stage_*` 工具能闭包捕获 turnId/sessionId。
    */
   tools: Tool[] | ToolFactory
+  batchGoals?: import('./batch-goals').BatchGoals
   settings: AppSettings
   maxOutputTokens?: number
   maxSteps?: number
@@ -420,6 +421,7 @@ function registerTurnHandlers(): void {
           },
           systemPrompt: [plan.systemPrompt, userInput?.context].filter(Boolean).join('\n\n'),
           resumeTask,
+          batchGoals: plan.batchGoals,
           tools: plan.tools,
           settings: plan.settings,
           signal: controller.signal,

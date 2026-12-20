@@ -49,6 +49,24 @@ function normalizeSearchScope(scope?: string[]): Set<string> | null {
 
 const SEARCH_EXCERPT_CHARS = 1000
 
+const SEARCH_SYNONYMS = [
+  ['披风', '斗篷'], ['服饰', '衣着', '装束', '穿着'], ['外貌', '长相', '容貌'],
+  ['别名', '化名', '别称'], ['兵器', '武器'], ['习俗', '风俗'], ['门规', '戒律']
+]
+
+function searchVariants(term: string): string[] {
+  const variants = new Set<string>()
+  for (const group of SEARCH_SYNONYMS) {
+    for (const word of group) {
+      if (!term.includes(word)) continue
+      for (const synonym of group) {
+        if (word !== synonym) variants.add(term.replaceAll(word, synonym))
+      }
+    }
+  }
+  return [...variants]
+}
+
 function matchesQuery(query: string, field: string): boolean {
   return field.toLowerCase().includes(query)
 }
@@ -225,11 +243,13 @@ export async function searchProjectData(
   projectId: string,
   query: string | readonly string[],
   scope?: string[],
-  maxResults = 10
-): Promise<SearchResult[]> {
+  maxResults = 10,
+  resultOffset = 0
+): Promise<{ results: SearchResult[]; total: number }> {
   const queries = [...new Set((typeof query === 'string' ? [query] : query)
     .map((term) => term.trim().toLowerCase()).filter(Boolean))]
-  if (!queries.length || maxResults < 1) return []
+  if (!queries.length || maxResults < 1) return { results: [], total: 0 }
+  const queryVariants = queries.map(searchVariants)
 
   const db = await ensureWorkspaceDb()
   const scopeSet = normalizeSearchScope(scope)
@@ -238,6 +258,7 @@ export async function searchProjectData(
     result: Omit<SearchResult, 'content'>
     evidence: string[]
     matchedQueries: string[]
+    excerptQueries: string[]
     score: number
   }> = []
 
@@ -250,11 +271,13 @@ export async function searchProjectData(
     ordinalQueries: string[] = []
   ): void => {
     const normalizedTitle = title.toLowerCase()
-    const matches = queries.map((term) => {
+    const fields = [...evidence, ...metadata]
+    const matches = queries.map((term, index) => {
       if (ordinalQueries.includes(term)) return 4
       if (normalizedTitle === term || metadata.some((field) => field.toLowerCase() === term)) return 3
       if (normalizedTitle.includes(term)) return 2
-      return [...evidence, ...metadata].some((field) => matchesQuery(term, field)) ? 1 : 0
+      if (fields.some((field) => matchesQuery(term, field))) return 1
+      return queryVariants[index].some((variant) => fields.some((field) => matchesQuery(variant, field))) ? 0.5 : 0
     })
     const score = Math.max(...matches)
     if (score === 0) return
@@ -262,6 +285,7 @@ export async function searchProjectData(
       result: { entityType, entityId, type: entityType, title },
       evidence,
       matchedQueries: queries.filter((_, index) => matches[index] > 0),
+      excerptQueries: queries.flatMap((term, index) => matches[index] === 0.5 ? queryVariants[index] : matches[index] > 0 ? [term] : []),
       score
     })
   }
@@ -450,19 +474,17 @@ export async function searchProjectData(
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score || b.matchedQueries.length - a.matchedQueries.length)
+  candidates.sort((a, b) => b.score - a.score || b.matchedQueries.length - a.matchedQueries.length
+    || a.result.entityType.localeCompare(b.result.entityType) || a.result.entityId.localeCompare(b.result.entityId))
   const selected = new Set<typeof candidates[number]>()
   for (const term of queries) {
-    if (selected.size >= maxResults) break
     const best = candidates.find((candidate) => candidate.matchedQueries.includes(term))
     if (best) selected.add(best)
   }
-  for (const candidate of candidates) {
-    if (selected.size >= maxResults) break
-    selected.add(candidate)
-  }
-  return [...selected].map(({ result, evidence, matchedQueries }) => ({
+  const ordered = [...selected, ...candidates.filter((candidate) => !selected.has(candidate))]
+  const results = ordered.slice(resultOffset, resultOffset + maxResults).map(({ result, evidence, excerptQueries }) => ({
     ...result,
-    content: buildSearchExcerpt(evidence, matchedQueries)
+    content: buildSearchExcerpt(evidence, excerptQueries)
   }))
+  return { results, total: candidates.length }
 }

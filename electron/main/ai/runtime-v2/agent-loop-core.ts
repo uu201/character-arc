@@ -44,6 +44,7 @@ import { formatUnknownError } from '../error-message'
 import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
 import { createSkillInteractionTools } from './skill-interaction'
 import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
+import { BatchReadCoverage, missingBatchPlan, resolveBatchGoals, type BatchGoals } from './batch-goals'
 
 export interface AgentLoopRunOptions {
   session: AssistantSession
@@ -77,6 +78,7 @@ export interface AgentLoopRunOptions {
   onTurnCreated?: (turnId: string) => void
   skillPlan?: { mode: SkillUseMode; items: SkillExecutionReceiptItem[] }
   resumeTask?: AssistantTaskCheckpoint
+  batchGoals?: BatchGoals
 }
 
 export interface AgentLoopRunResult {
@@ -334,6 +336,10 @@ export class AgentLoopCore {
       options.resumeTask
     )
     const taskTools = availableTools.some((tool) => tool.definition.name.startsWith('stage_')) ? [task.tool()] : []
+    const batchWrite = taskTools.length
+      ? options.batchGoals?.writing ?? resolveBatchGoals(options.resumeTask?.goal ?? options.turnInput.userMessage).writing
+      : undefined
+    const readCoverage = options.batchGoals?.reading ? new BatchReadCoverage(options.batchGoals.reading) : undefined
     let pendingQuestion: SkillUserInputRequest | undefined
     const skillItems = new Map((options.skillPlan?.items ?? []).map((item) => [item.id, { ...item }]))
     const workflowSteps = new Map((options.turnInput.workflowSteps ?? []).map((step) => [`${step.skillId}:${step.id}`, step]))
@@ -356,8 +362,12 @@ export class AgentLoopCore {
       handler: async (args, ctx) => {
         ctx.signal.throwIfAborted()
         if (pendingQuestion) return { content: '流程已暂停，必须等待用户回答后才能执行后续步骤。', isError: true }
+        const isStage = tool.definition.name.startsWith('stage_')
+        const planGap = isStage && batchWrite ? missingBatchPlan(batchWrite, task.snapshot()) : undefined
+        if (planGap) return { content: '批量修改须先通过 task_plan 登记完整目标。' + planGap, isError: true }
         const result = await tool.handler(args, ctx)
-        if (tool.definition.name.startsWith('stage_')) task.publish()
+        if (isStage) task.publish()
+        if (!result.isError && result.projectReadRange) readCoverage?.record(result.projectReadRange)
         if (tool.definition.name === 'skill_load' && !result.isError && result.loadedSkill && options.skillPlan?.mode !== 'off') {
           const { id, name } = result.loadedSkill
           if (skillItems.get(id)?.state !== 'loaded') {
@@ -417,16 +427,23 @@ export class AgentLoopCore {
       // 已拒绝/已写回的记录也算实际产出，避免用户处理后被自动重新创建。
       const missingStaging = taskChanges().length === 0 && claimsStagedChanges(finalText)
       const hasPendingTask = task.snapshot().steps.some((step) => step.status === 'pending')
+      const planGap = batchWrite ? missingBatchPlan(batchWrite, task.snapshot()) : undefined
+      const readCheck = readCoverage?.summary()
+      const hasUnread = readCheck?.complete === false
       const remainingSteps = Math.max(0, (params.maxSteps ?? 8) - agentIterations)
-      if (!pendingQuestion && (missingStaging || hasPendingTask) && remainingSteps > 0) {
-        if (!tools.some((tool) => tool.definition.name.startsWith('stage_'))) {
+      if (!pendingQuestion && (missingStaging || hasPendingTask || planGap || hasUnread) && remainingSteps > 0) {
+        if ((missingStaging || hasPendingTask || planGap) && !taskTools.length) {
           throw new Error('当前场景没有可用的暂存工具，本轮没有实际生成暂存变更。')
         }
-        stream.handlers.onAgentStatus('正在核验并补齐未完成的暂存修改…', agentIterations + 1, params.maxSteps ?? 8)
-        const recoveryInstruction = hasPendingTask
-          ? `【任务完成度核验】\n${formatTaskCheckpoint(task.snapshot())}\n请在剩余 ${remainingSteps} 轮内继续完成未完成目标；不要重做已暂存内容。工具失败时修正参数或如实说明阻塞原因。如果用户仅要求讨论、建议或已撤回修改要求，不要擅自写入或强行完成清单。`
-          : STAGING_RECOVERY_INSTRUCTION
-        const notice = hasPendingTask
+        stream.handlers.onAgentStatus(hasUnread ? '正在补读未覆盖的设定…' : '正在核验并补齐未完成的暂存修改…', agentIterations + 1, params.maxSteps ?? 8)
+        const recoveryInstruction = [
+          planGap ? '【批量修改核验】' + planGap + ' 使用 task_plan 补齐清单后再执行原请求。' : '',
+          hasPendingTask
+            ? `【任务完成度核验】\n${formatTaskCheckpoint(task.snapshot())}\n请在剩余 ${remainingSteps} 轮内继续完成未完成目标；不要重做已暂存内容。工具失败时修正参数或如实说明阻塞原因。如果用户仅要求讨论、建议或已撤回修改要求，不要擅自写入或强行完成清单。`
+            : missingStaging ? STAGING_RECOVERY_INSTRUCTION : '',
+          hasUnread ? readCheck.text + ' 请按原请求读取未覆盖范围，已完整读取的条目无需重读。' : ''
+        ].filter(Boolean).join('\n\n')
+        const notice = hasUnread ? '\n\n' + readCheck.text + ' 正在补读。\n\n' : hasPendingTask || planGap
           ? '\n\n【任务核验】目标清单仍有未完成项，正在当前请求内继续处理。\n\n'
           : '\n\n【暂存核验】刚才的回复没有对应暂存记录，正在自动补生成。\n\n'
         stream.handlers.onTextDelta(notice)
@@ -434,13 +451,13 @@ export class AgentLoopCore {
         const recovery = await this.runAgentImpl({
           ...params,
           maxSteps: remainingSteps,
-          requestPhase: 'staging-recovery',
+          requestPhase: missingStaging || hasPendingTask || planGap ? 'staging-recovery' : params.requestPhase,
           systemPrompt: `${params.systemPrompt}\n\n${recoveryInstruction}`,
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
         if (options.signal.aborted) throw new Error('aborted')
         const recoveryQuestion = pendingQuestion as SkillUserInputRequest | undefined
-        finalText += notice + (recoveryQuestion
+        finalText = (hasUnread || planGap ? '' : finalText + notice) + (recoveryQuestion
           ? `流程已暂停，请完成「${recoveryQuestion.step}」中的选择，提交后将继续执行。`
           : recovery.finalText)
         agentIterations += recovery.iterations
@@ -454,7 +471,7 @@ export class AgentLoopCore {
         }
         result = recovery
         if (!recoveryQuestion && !recovery.finalText.trim()) throw new Error('自动补生成未返回可见回复，请检查暂存列表后重试。')
-        if (!recoveryQuestion && taskChanges().length === 0 && claimsStagedChanges(recovery.finalText)) {
+        if (!recoveryQuestion && missingStaging && !batchWrite && taskChanges().length === 0 && claimsStagedChanges(recovery.finalText)) {
           throw new Error('本轮未生成任何暂存变更。自动补生成后模型仍声称已暂存，但系统未找到实际记录，请重试；本轮没有内容可供写回。')
         }
       }
@@ -468,13 +485,21 @@ export class AgentLoopCore {
         stream.handlers.onTextDelta(note)
       }
       const pendingSteps = checkpoint.steps.filter((step) => step.status === 'pending')
-      if (!pendingQuestion && pendingSteps.length > 0) {
+      const unverifiedPlan = batchWrite ? missingBatchPlan(batchWrite, checkpoint) : undefined
+      if (!pendingQuestion && unverifiedPlan) {
+        finalText = '【批量修改核验】目标清单尚未核验通过。' + unverifiedPlan + ' 实际暂存 ' + taskChanges().filter((change) => 'id' in change).length + ' 项。'
+      } else if (!pendingQuestion && pendingSteps.length > 0) {
         const stagedCount = checkpoint.steps.filter((step) => step.status === 'staged').length
         const notice = `\n\n【任务核验】实际已暂存 ${stagedCount}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
+        if (batchWrite || (claimsStagedChanges(finalText) && /全部|所有|均已|都已|悉数/.test(finalText))) finalText = ''
         finalText += notice
         stream.handlers.onTextDelta(notice)
       } else if (!pendingQuestion && missingStaging && remainingSteps === 0) {
         throw new Error(`本次 ${params.maxSteps} 轮工具推理预算已用尽，但没有实际生成暂存变更；不能将本轮视为修改完成。请检查暂存区后继续。`)
+      }
+      if (!pendingQuestion && readCoverage) {
+        const coverage = readCoverage.summary()
+        finalText = coverage.complete ? [finalText.trim(), coverage.text].filter(Boolean).join('\n\n') : coverage.text
       }
       // 若模型未产出任何可见文本，拒绝静默 done——转成 error 并附带诊断信息，
       // 便于定位到 provider/model 层的兼容问题（如中转站不吐流式正文、
@@ -502,6 +527,8 @@ export class AgentLoopCore {
       }
       // runAgent 抛错或被取消时没有返回值，仍需保存已接收的正文。
       finalText = stream.getText() || finalText
+      const readStatus = readCoverage?.summary()
+      if (readStatus && !readStatus.complete) finalText = readStatus.text
       stream.flush()
       if (options.signal.aborted) {
         status = 'canceled'
@@ -519,6 +546,7 @@ export class AgentLoopCore {
         errorMessage = this.isToolUseNotSupportedError(e)
           ? '当前模型不支持工具调用（tool_use），无法驱动全局助手 v2 的读取与暂存流程。请在设置中切换到支持工具调用的模型（如 Claude / GPT 系列）后重试。'
           : formatUnknownError(e, 'AI Agent 调用失败')
+        if (readStatus) errorMessage += '\n' + readStatus.text
         this.dispatch(sessionId, turnId, {
           kind: 'error',
           seq: 0,

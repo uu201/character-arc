@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { ChevronDown, RefreshCw, ScrollText } from 'lucide-vue-next'
 import { NModal, NSelect, NTag } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
+import { formatTokenCount } from '@/features/ai/tokenCount'
 import { toIpcPayload } from '@/utils/ipcPayload'
 import type { AiRunRecord } from '@/types/app'
 
@@ -19,6 +20,12 @@ const requestPhases = {
   'final-synthesis': '收尾'
 } as const
 const requestStatuses = { ok: '成功', error: '失败', canceled: '已取消' } as const
+const requestTokenFields = [
+  { key: 'inputTokens', label: '输入' },
+  { key: 'cacheReadTokens', label: '缓存读取' },
+  { key: 'cacheWriteTokens', label: '缓存写入' },
+  { key: 'outputTokens', label: '输出' }
+] as const
 
 const profileOptions = computed(() =>
   appStore.appSettings.aiProfiles.map(p => ({ label: p.name, value: p.id }))
@@ -56,6 +63,7 @@ const visibleAiRunLogs = computed(() =>
       finishedAt: run.finishedAt ? formatTime(run.finishedAt) : '',
       duration: formatDuration(run.durationMs),
       tokenUsage: formatTokenUsage(run),
+      exactTokenUsage: formatTokenUsage(run, true),
       readStats
     }
   })
@@ -174,17 +182,14 @@ function formatDuration(durationMs?: number): string {
   return `${(durationMs / 60_000).toFixed(1)}min`
 }
 
-function formatTokenUsage(run: AiRunRecord): string {
-  const total = run.usage?.totalTokens
-  const prompt = run.usage?.promptTokens
-  const completion = run.usage?.completionTokens
-  if (total) {
-    return `总 ${total} tokens${prompt || completion ? ` · 输入 ${prompt || 0} / 输出 ${completion || 0}` : ''}`
-  }
-  if (prompt || completion) {
-    return `输入 ${prompt || 0} / 输出 ${completion || 0}`
-  }
-  return '未记录 token'
+function formatTokenUsage(run: AiRunRecord, exact = false): string {
+  const total = formatTokenCount(run.usage?.totalTokens, exact)
+  const prompt = formatTokenCount(run.usage?.promptTokens, exact)
+  const completion = formatTokenCount(run.usage?.completionTokens, exact)
+  return [
+    total !== '—' ? '总 ' + total + ' tokens' : '',
+    prompt !== '—' || completion !== '—' ? '输入 ' + prompt + ' / 输出 ' + completion : ''
+  ].filter(Boolean).join(' · ') || '未记录 token'
 }
 
 function chapterTitleFor(run: AiRunRecord): string {
@@ -320,7 +325,7 @@ function loadMoreAiRunLogs(): void {
           <span v-if="item.projectTitle">关联项目：{{ item.projectTitle }}</span>
           <span>开始：{{ item.startedAt }}</span>
           <span>耗时：{{ item.duration }}</span>
-          <span>{{ item.tokenUsage }}</span>
+          <span class="ai-log-token-count" :title="item.exactTokenUsage">{{ item.tokenUsage }}</span>
         </div>
 
         <div v-if="item.chapterTitle" class="ai-log-card__chapter">
@@ -329,12 +334,18 @@ function loadMoreAiRunLogs(): void {
 
         <details v-if="item.run.modelRequests?.length" class="ai-log-card__chapter">
           <summary>模型请求 · {{ item.run.modelRequests.length }} 次</summary>
-          <div v-for="(request, index) in item.run.modelRequests" :key="index">
-            {{ index + 1 }}. {{ requestPhases[request.phase] }} {{ request.step }} · {{ requestStatuses[request.status] }}
-            <template v-if="request.httpStatus"> · HTTP {{ request.httpStatus }}</template>
-            <template v-if="request.finishReason"> · {{ request.finishReason }}</template>
-            · {{ request.durationMs }} ms
-            · 输入 {{ request.inputTokens ?? '—' }} · 缓存读取 {{ request.cacheReadTokens ?? '—' }} · 缓存写入 {{ request.cacheWriteTokens ?? '—' }} · 输出 {{ request.outputTokens ?? '—' }}
+          <div v-for="(request, index) in item.run.modelRequests" :key="index" class="ai-log-request">
+            <div>
+              {{ index + 1 }}. {{ requestPhases[request.phase] }} {{ request.step }} · {{ requestStatuses[request.status] }}
+              <template v-if="request.httpStatus"> · HTTP {{ request.httpStatus }}</template>
+              <template v-if="request.finishReason"> · {{ request.finishReason }}</template>
+              · {{ request.durationMs }} ms
+            </div>
+            <div class="ai-log-request__tokens">
+              <span v-for="field in requestTokenFields" :key="field.key" :title="formatTokenCount(request[field.key], true)">
+                {{ field.label }} <strong>{{ formatTokenCount(request[field.key]) }}</strong>
+              </span>
+            </div>
           </div>
         </details>
 
@@ -591,6 +602,26 @@ function loadMoreAiRunLogs(): void {
   margin-top: 10px;
   color: var(--arc-text-secondary);
   font-size: 12px;
+}
+
+.ai-log-request {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--arc-border);
+  overflow-wrap: anywhere;
+}
+
+.ai-log-request__tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin-top: 3px;
+  color: var(--arc-text-hint);
+}
+
+.ai-log-token-count,
+.ai-log-request__tokens strong {
+  color: var(--arc-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .ai-log-card__preview {

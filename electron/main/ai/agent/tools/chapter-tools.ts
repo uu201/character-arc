@@ -318,7 +318,11 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
           },
           max_results: {
             type: 'integer',
-            description: 'Maximum number of results across all terms. Defaults to 10, capped at 20.'
+            description: 'Results per page across all terms. Defaults to 10, capped at 20.'
+          },
+          result_offset: {
+            type: 'integer',
+            description: 'Zero-based result offset. Follow Next result_offset with the same terms, scope and page size. Reset output_offset when moving to a new result page.'
           },
           output_offset: {
             type: 'integer',
@@ -346,28 +350,34 @@ export function createChapterTools(callbacks: ChapterToolCallbacks): Tool[] {
         ? Math.max(1, Math.min(20, Math.floor(input.max_results)))
         : 10
 
-      const results = await searchProjectData(ctx.projectId, queries, scope, maxResults)
+      const resultOffset = typeof input.result_offset === 'number' && Number.isSafeInteger(input.result_offset)
+        ? Math.max(0, input.result_offset)
+        : 0
+      const { results, total } = await searchProjectData(ctx.projectId, queries, scope, maxResults, resultOffset)
       if (results.length === 0) {
+        if (total > 0) return { content: `Result offset ${resultOffset} is past the end of ${total} matches.` }
         return { content: `No project data matched ${queries.map((term) => JSON.stringify(term)).join(', ')}.` }
       }
 
       const formatHit = (result: typeof results[number], index: number, snippet: string): string => [
-        `${index + 1}. [${result.type}] ${result.title}`,
+        `${resultOffset + index + 1}. [${result.type}] ${result.title}`,
         `entity_type: ${result.entityType}`,
         `entity_id: ${result.entityId}`,
         `snippet: ${snippet}`
       ].join('\n')
       const formatted = results.map((result, index) => formatHit(result, index, result.content)).join('\n\n---\n\n')
 
-      const output = `Found ${results.length} result(s).\n\n${formatted}`
+      const output = `Found ${total} result(s). Showing ${resultOffset + 1}-${resultOffset + results.length}.\n\n${formatted}`
       const window = sliceTextWindow(output, {
         offset: input.output_offset,
         limit: input.output_limit,
         defaultLimit: 12000,
         maxLimit: 30000
       })
+      const nextOffset = resultOffset + results.length
+      const nextPage = window.end === window.total && nextOffset < total ? ` Next result_offset: ${nextOffset}.` : ''
       return {
-        content: `${formatTextWindowNote(window, 'Search output', 'output_offset')}\n${window.text}`,
+        content: `${formatTextWindowNote(window, 'Search output', 'output_offset')}${nextPage}\n${window.text}`,
         // A paged response can cut through a hit. Only project whole results already sent to the model.
         contextExcerpt: window.offset === 0 && !window.truncated
           ? results.map((result, index) => formatHit(result, index, searchContextQuote(result.content, queries))).join('\n\n')

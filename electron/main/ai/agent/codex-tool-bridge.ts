@@ -171,11 +171,20 @@ function buildFollowupPrompt(
   originalUserPrompt: string,
   observations: Array<{ tool: string; arguments: Record<string, unknown>; content: string; isError: boolean }>
 ): string {
-  const results = observations.map((item, index) => [
-    `### 结果 ${index + 1}：${item.tool}${item.isError ? '（失败）' : ''}`,
-    `参数：${stableStringify(item.arguments)}`,
-    item.content.slice(0, MAX_TOOL_RESULT_CHARS)
-  ].join('\n')).join('\n\n')
+  const results = observations.map((item, index) => {
+    // These reads are already bounded and include an offset derived from the returned text.
+    const entityType = String(item.arguments.entity_type ?? '').trim()
+    const hasTarget = [item.arguments.entity_id, item.arguments.entity_title]
+      .some((value) => typeof value === 'string' && value.trim().length > 0)
+    const isSettingPage = item.tool === 'read_project_data' && !item.isError
+      && (entityType === 'characters' || entityType === 'worldview') && hasTarget
+      && item.arguments.summary_only !== true
+    return [
+      `### 结果 ${index + 1}：${item.tool}${item.isError ? '（失败）' : ''}`,
+      `参数：${stableStringify(item.arguments)}`,
+      isSettingPage || (item.tool === 'search_project' && !item.isError) ? item.content : item.content.slice(0, MAX_TOOL_RESULT_CHARS)
+    ].join('\n')
+  }).join('\n\n')
   return [
     '【原始用户请求】',
     originalUserPrompt,

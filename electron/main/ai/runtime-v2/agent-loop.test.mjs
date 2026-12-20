@@ -20,6 +20,7 @@ const { AgentLoopCore } = await import('./agent-loop-core.ts')
 import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger.ts'
 const { createRuntimePlan } = await import('./planner.ts')
 const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
+const { resolveBatchGoals, missingBatchPlan } = await import('./batch-goals.ts')
 const { makeRecentMessagesProvider } = await import('./providers/recent-messages.ts')
 const { StagedChangesStore } = await import('./staged-changes-store.ts')
 const { makeStageChapterEditToolCore } = await import('./tools/stage-chapter-edit-core.ts')
@@ -882,7 +883,7 @@ test('项目级全局助手对目标章节的 read_project_data 不强制降级�
   assert.equal(receivedArgs.summary_only, undefined)
 })
 
-test('点名或按 ID 读取世界观保留正文模式，列表仍使用摘要预览', async () => {
+test('点名或按 ID 读取设定卡保留正文模式，列表仍使用摘要预览', async () => {
   const surface = { id: 'global-page', scope: 'project', autoCommit: false, maxSteps: 8 }
   const plan = createRuntimePlan({ surface, request: { surface, userMessage: '通读月蚀门规' } })
   const calls = []
@@ -894,12 +895,133 @@ test('点名或按 ID 读取世界观保留正文模式，列表仍使用摘要�
   await tool.handler({ entity_type: 'worldview', entity_title: '月蚀门规', read_full: true }, {})
   await tool.handler({ entity_type: 'worldview', entity_id: 'moon-rule', content_offset: 15000 }, {})
   await tool.handler({ entity_type: 'worldview' }, {})
+  await tool.handler({ entity_type: 'characters', entity_title: '宋砚', read_full: true }, {})
+  await tool.handler({ entity_type: 'characters', entity_id: 'song', content_offset: 15000 }, {})
+  await tool.handler({ entity_type: 'characters', entity_id: 'song', summary_only: true }, {})
+  await tool.handler({ entity_type: 'characters', summary_only: false }, {})
 
   assert.equal(calls[0].summary_only, undefined)
   assert.equal(calls[0].read_full, true)
   assert.equal(calls[1].summary_only, undefined)
   assert.equal(calls[1].content_offset, 15000)
   assert.equal(calls[2].summary_only, true)
+  assert.equal(calls[3].summary_only, undefined)
+  assert.equal(calls[3].read_full, true)
+  assert.equal(calls[4].summary_only, undefined)
+  assert.equal(calls[4].content_offset, 15000)
+  assert.equal(calls[5].summary_only, true)
+  assert.equal(calls[6].summary_only, true)
+})
+
+test('指定项目条目默认精读，支持续读和显式摘要', async () => {
+  const surface = { id: 'global-page', scope: 'project', autoCommit: false, maxSteps: 8 }
+  const request = { surface, userMessage: '核对项目资料' }
+  const plan = createRuntimePlan({ surface, request })
+  const calls = []
+  const [tool] = wrapToolsWithRuntimeBudget([{
+    definition: { name: 'read_project_data' },
+    handler: async (input) => { calls.push(input); return { content: 'ok' } }
+  }], plan, createEvidenceLedger())
+
+  const targets = [
+    ...['organizations', 'relationships', 'organization_memberships', 'outline', 'plot_threads', 'inspiration',
+      'knowledge', 'project_constraints', 'workflow_documents', 'available_deconstructions', 'deconstruction_library',
+      'reference_works'].map((entity_type) => ({ entity_type, entity_id: 'source-1' })),
+    { entity_type: 'workflow_documents', doc_key: 'current-state' },
+    { entity_type: 'knowledge', entity_id: 'long-note', content_offset: 15000 }
+  ]
+  for (const target of targets) await tool.handler(target, {})
+  assert.deepEqual(calls, targets)
+
+  await tool.handler({ entity_type: 'knowledge', entity_id: 'source-1', summary_only: true }, {})
+  await tool.handler({ entity_type: 'knowledge', summary_only: false, offset: 3 }, {})
+  await tool.handler({ entity_type: 'knowledge', entity_id: ' ', doc_key: 'current-state' }, {})
+  const [summary, list, malformedTarget] = calls.slice(targets.length)
+  assert.equal(summary.summary_only, true)
+  assert.equal(list.summary_only, true)
+  assert.equal(list.limit, plan.defaultReadLimit)
+  assert.equal(list.offset, 3)
+  assert.equal(malformedTarget.summary_only, true)
+})
+
+test('从项目索引核验全量目标，候选数相同的错误目标不能通过暂存清单', () => {
+  const workspace = {
+    characters: [{ id: 'song', name: '宋砚' }, { id: 'lin', name: '林岚' }],
+    worldviewEntries: [{ id: 'rule', title: '月蚀门规' }]
+  }
+  const read = resolveBatchGoals('把全部人设卡和世界观卡都读完，再给我一份修改建议', workspace)
+  assert.deepEqual(read.reading.map((target) => target.id), ['song', 'lin', 'rule'])
+  assert.equal(read.writing, undefined)
+  const write = resolveBatchGoals('把所有人设卡的身份描述统一成一句话', workspace).writing
+  assert.equal(write.minimum, 2)
+  const invalid = { steps: [
+    { kind: 'character', entityId: 'song' }, { kind: 'character', entityId: 'other-project' }
+  ] }
+  assert.match(missingBatchPlan(write, invalid), /林岚.*lin/)
+  assert.equal(missingBatchPlan(write, { steps: [...invalid.steps.slice(0, 1), { kind: 'character', entityId: 'lin' }] }), undefined)
+  assert.equal(resolveBatchGoals('根据所有人设卡修改第一章', workspace).writing, undefined)
+  assert.equal(resolveBatchGoals('润色第一章和第二章', workspace).writing.minimum, 2)
+})
+
+test('批量通读按真实范围核验并在剩余轮数内补齐漏段', async () => {
+  let runs = 0
+  const { loop } = makeLoop(async (params) => {
+    const read = params.tools.find((tool) => tool.definition.name === 'read_project_data')
+    if (++runs === 1) {
+      await read.handler({ id: 'card-1', start: 0, end: 2 }, params.ctx)
+      await read.handler({ id: 'card-1', start: 4, end: 6 }, params.ctx)
+      await read.handler({ id: 'card-2', summary_only: true }, params.ctx)
+    } else {
+      assert.match(params.userPrompt, /连续覆盖 2\/6 字符/)
+      assert.match(params.userPrompt, /未读正文/)
+      await read.handler({ id: 'card-1', start: 2, end: 4 }, params.ctx)
+      await read.handler({ id: 'card-2', start: 0, end: 6 }, params.ctx)
+    }
+    return { finalText: '已通读全部卡片。', toolCalls: [], iterations: 2 }
+  })
+  const options = makeOptions(new AbortController().signal)
+  options.batchGoals = { reading: [
+    { id: 'card-1', kind: 'character', title: '人物卡' },
+    { id: 'card-2', kind: 'worldview', title: '世界观卡' }
+  ] }
+  options.tools = [{
+    definition: { name: 'read_project_data' },
+    handler: async (input) => ({
+      content: '工具结果',
+      projectReadRange: input.summary_only ? undefined : {
+        kind: input.id === 'card-1' ? 'character' : 'worldview', total: 6, ...input
+      }
+    })
+  }]
+  const result = await loop.run(options)
+  assert.equal(runs, 2)
+  assert.match(result.finalText, /已完整覆盖 2\/2 条/)
+})
+
+test('通读耗尽轮数时用实际覆盖替换错误的完成声明', async () => {
+  const { loop } = makeLoop(async () => ({ finalText: '已读完全部人设卡。', toolCalls: [], iterations: 8 }))
+  const options = makeOptions(new AbortController().signal)
+  options.batchGoals = { reading: [{ id: 'missing', kind: 'character', title: '宋砚' }] }
+  const result = await loop.run(options)
+  assert.match(result.finalText, /已完整覆盖 0\/1 条.*宋砚（未读正文）/)
+  assert.doesNotMatch(result.finalText, /已读完全部/)
+})
+
+test('显式批量写入漏建清单或只登记一项时拦截暂存并校正结果', async () => {
+  const { loop, staged } = makeLoop(async (params) => {
+    const stage = params.tools.find((tool) => tool.definition.name === 'stage_worldview')
+    const plan = params.tools.find((tool) => tool.definition.name === 'task_plan')
+    assert.match((await stage.handler({ title: '设定0' }, params.ctx)).content, /当前登记 0 个/)
+    await plan.handler({ steps: taskSteps(1) }, params.ctx)
+    assert.match((await stage.handler({ title: '设定0' }, params.ctx)).content, /当前登记 1 个/)
+    return { finalText: '已暂存全部变更。', toolCalls: [], iterations: 8 }
+  })
+  const options = withBatchTool(makeOptions(new AbortController().signal), staged)
+  options.turnInput.userMessage = '新增三条世界观规则'
+  const result = await loop.run(options)
+  assert.equal(staged.list().length, 0)
+  assert.match(result.finalText, /目标清单尚未核验通过.*至少 3 个.*实际暂存 0 项/)
+  assert.doesNotMatch(result.finalText, /已暂存全部变更/)
 })
 
 test('模型没有最终可见文本时将 turn 标记为 error', async () => {

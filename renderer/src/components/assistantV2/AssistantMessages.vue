@@ -21,6 +21,7 @@ import {
   SearchCheck,
   Sparkles,
   SquareTerminal,
+  Timer,
   TriangleAlert,
   Undo2,
   UserRound,
@@ -29,6 +30,7 @@ import {
 import type { AssistantMessageView, AssistantToolCallView } from '@/composables/useAssistant'
 import { parseSelectionPrompt } from '@/features/assistant/selectionPrompt'
 import { ASSISTANT_MARKDOWN_SANITIZE_OPTIONS, parseAssistantMarkdown } from '@/features/assistant/markdown'
+import { workflowStepDisplay } from '@/features/assistant/workflowStepDisplay'
 import type { StagedChange, TurnFileAttachment, SkillUserInputResponse } from '@shared/assistant-runtime'
 import AssistantUserInput from './AssistantUserInput.vue'
 
@@ -258,7 +260,7 @@ function describeToolAction(t: AssistantToolCallView): string {
     case 'read_project_data': {
       const dataLabel = projectDataLabel(a.entity_type)
       if (a.doc_key) return `读取${dataLabel}：${workflowDocumentLabel(a.doc_key)}`
-      if (a.entity_type === 'worldview') return describeWorldviewRead(t)
+      if (a.entity_type === 'worldview' || a.entity_type === 'characters') return describeSettingRead(t)
       if (a.entity_id) return `精读${dataLabel}中的指定条目`
       if (a.summary_only === true) return `读取${dataLabel}摘要`
       return `读取${dataLabel}`
@@ -302,10 +304,11 @@ function short(v: unknown, max = 40): string {
   return s.length > max ? s.slice(0, max) + '…' : s
 }
 
-function describeWorldviewRead(t: AssistantToolCallView): string {
+function describeSettingRead(t: AssistantToolCallView): string {
   const title = short(t.args.entity_title)
-  const target = title ? `【${title}】` : '指定世界观条目'
-  if (t.args.summary_only === true || (!t.args.entity_id && !title)) return '查看世界观摘要预览'
+  const label = t.args.entity_type === 'characters' ? '人物卡' : '世界观'
+  const target = title ? `【${title}】` : `指定${label}条目`
+  if (t.args.summary_only === true || (!t.args.entity_id && !title)) return `查看${label}摘要预览`
   if (Number(t.args.content_offset) > 0) return `续读${target}`
   return t.args.read_full === true ? `通读${target}` : `精读${target}`
 }
@@ -332,7 +335,7 @@ function evidenceLabel(t: AssistantToolCallView): string {
   if (t.toolName === 'read_project_data') {
     const dataLabel = projectDataLabel(t.args.entity_type ?? '项目索引')
     if (t.args.doc_key) return `读取资料：${dataLabel} · ${workflowDocumentLabel(t.args.doc_key)}`
-    if (t.args.entity_type === 'worldview') return describeWorldviewRead(t)
+    if (t.args.entity_type === 'worldview' || t.args.entity_type === 'characters') return describeSettingRead(t)
     if (t.args.entity_id) return `精读资料：${dataLabel}中的指定条目`
     if (t.args.summary_only === true) return `读取资料：${dataLabel}摘要`
     return `读取资料：${dataLabel}`
@@ -349,9 +352,9 @@ function toolStatusText(t: AssistantToolCallView, status: AssistantMessageView['
     return status === 'streaming' ? '进行中' : '未完成'
   }
   if (t.status === 'error') return '失败'
-  if (t.toolName === 'read_project_data' && t.args.entity_type === 'worldview') {
+  if (t.toolName === 'read_project_data' && (t.args.entity_type === 'worldview' || t.args.entity_type === 'characters')) {
     const firstLine = t.resultPreview?.split('\n', 1)[0]
-    const progress = firstLine?.match(/^世界观读取进度｜(.+)$/)?.[1]
+    const progress = firstLine?.match(/^(?:人物卡|世界观)读取进度｜(.+)$/)?.[1]
     if (progress) return progress
   }
   return '完成'
@@ -361,8 +364,20 @@ function messageStatusText(message: AssistantMessageView): string {
   if (message.status === 'streaming') return message.activityText || '正在生成'
   if (message.status === 'canceled') return '已停止'
   if (message.status === 'error') return '生成失败'
-  if (message.userInput && !message.userInput.answers) return '等待你的选择'
+  if (waitingForInput(message)) return '等待你的选择'
   return '已完成'
+}
+
+function waitingForInput(message: AssistantMessageView) {
+  return message.status === 'done' && message.turnId === props.messages.at(-1)?.turnId && !message.userInput?.answers
+    ? message.userInput?.request : undefined
+}
+
+function workflowRows(message: AssistantMessageView) {
+  const request = waitingForInput(message)
+  const running = request ? message.workflowSteps.filter((step) => step.skillId === request.skillId && step.status === 'running') : []
+  const waiting = running.find((step) => step.id === request?.step || step.title === request?.step) ?? running.at(-1)
+  return message.workflowSteps.map((step) => ({ ...step, ...workflowStepDisplay(step.status, message.status, step === waiting) }))
 }
 
 function skillStateText(state: AssistantMessageView['skillReceipt'][number]['state']): string {
@@ -400,8 +415,8 @@ function commandSectionIcon(calls: AssistantToolCallView[]) {
   return SquareTerminal
 }
 
-function shouldExpandCommands(calls: AssistantToolCallView[]): boolean {
-  return calls.some((call) => call.status === 'running' || call.status === 'error')
+function shouldExpandCommands(calls: AssistantToolCallView[], status: AssistantMessageView['status']): boolean {
+  return calls.some((call) => call.status === 'error' || (status === 'streaming' && call.status === 'running'))
 }
 
 function isActiveReasoningBlock(message: AssistantMessageView, blockId: string): boolean {
@@ -690,7 +705,7 @@ const hasContent = computed(() => props.messages.length > 0)
           <details
             v-else-if="block.kind === 'commands'"
             class="message-section command-block"
-            :open="shouldExpandCommands(block.commands)"
+            :open="shouldExpandCommands(block.commands, msg.status)"
           >
             <summary class="section-summary command-summary">
               <component :is="commandSectionIcon(block.commands)" class="summary-icon" :size="15" :stroke-width="1.75" />
@@ -773,11 +788,13 @@ const hasContent = computed(() => props.messages.length > 0)
       </div>
 
       <ol v-if="msg.workflowSteps.length" class="skill-workflow" aria-label="技能执行步骤">
-        <li v-for="step in msg.workflowSteps" :key="`${step.skillId}:${step.id}`" :class="step.status">
-          <CheckCircle2 v-if="step.status === 'completed'" :size="14" aria-hidden="true" />
+        <li v-for="step in workflowRows(msg)" :key="step.skillId + ':' + step.id" :class="step.state">
+          <CheckCircle2 v-if="step.state === 'completed'" :size="14" aria-hidden="true" />
+          <LoaderCircle v-else-if="step.state === 'running'" class="status-spinner" :size="14" aria-hidden="true" />
+          <Timer v-else-if="step.state === 'waiting'" :size="14" aria-hidden="true" />
           <CornerDownRight v-else :size="14" aria-hidden="true" />
           <div><strong>{{ step.title }}</strong><small v-if="step.summary">{{ step.summary }}</small></div>
-          <span>{{ step.status === 'completed' ? '已完成' : (msg.userInput && !msg.userInput.answers ? '等待选择' : '进行中') }}</span>
+          <span class="workflow-state">{{ step.label }}</span>
         </li>
       </ol>
       <AssistantUserInput v-if="msg.userInput" :key="msg.userInput.request.id" :request="msg.userInput.request"
@@ -785,8 +802,9 @@ const hasContent = computed(() => props.messages.length > 0)
         @submit="(answers) => emit('answer-input', { turnId: msg.turnId, requestId: msg.userInput!.request.id, answers })" />
 
       <div class="assistant-status-line">
-        <span class="assistant-state" :class="msg.status" role="status" :title="messageStatusText(msg)">
+        <span class="assistant-state" :class="waitingForInput(msg) ? 'waiting' : msg.status" role="status" :title="messageStatusText(msg)">
           <LoaderCircle v-if="msg.status === 'streaming'" class="status-spinner" :size="12" aria-hidden="true" />
+          <Timer v-else-if="waitingForInput(msg)" :size="12" aria-hidden="true" />
           <CheckCircle2 v-else-if="msg.status === 'done'" :size="12" aria-hidden="true" />
           <CircleStop v-else-if="msg.status === 'canceled'" :size="12" aria-hidden="true" />
           <CircleAlert v-else :size="12" aria-hidden="true" />
@@ -853,13 +871,38 @@ const hasContent = computed(() => props.messages.length > 0)
 </template>
 
 <style scoped>
-.skill-workflow { list-style: none; padding: 0; margin: 8px 0; border-top: 0; }
-.skill-workflow li { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; font-size: 12px; color: var(--arc-text-secondary); border-bottom: 0; }
-.skill-workflow li > svg { flex-shrink: 0; margin-top: 2px; }
-.skill-workflow li.completed > svg { color: var(--arc-success, #4f7f78); }
-.skill-workflow strong { font-weight: 500; color: var(--arc-text-primary); }
-.skill-workflow small { display: block; margin-top: 4px; line-height: 1.6; white-space: pre-wrap; }
-.skill-workflow li > span { flex-shrink: 0; margin-left: auto; font-size: 11px; }
+.skill-workflow {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-block-start: 1px solid var(--arc-border);
+}
+.skill-workflow li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: start;
+  padding: 9px 0;
+  font-size: 12px;
+  color: var(--arc-text-secondary);
+}
+.skill-workflow li + li { border-block-start: 1px solid var(--arc-border); }
+.skill-workflow li > svg { margin-block-start: 3px; }
+.skill-workflow li.completed > svg,
+.skill-workflow li.completed .workflow-state { color: var(--arc-success, #4f7f78); }
+.skill-workflow li.running > svg,
+.skill-workflow li.running .workflow-state,
+.skill-workflow li.waiting .workflow-state { color: var(--arc-primary); }
+.skill-workflow strong { font-weight: 600; color: var(--arc-text-primary); overflow-wrap: anywhere; }
+.skill-workflow small { display: block; margin-top: 3px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow-state {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--arc-bg-weak);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
 .messages-viewport {
   container: assistant-messages / inline-size;
   display: flex;
@@ -1354,7 +1397,7 @@ const hasContent = computed(() => props.messages.length > 0)
 .assistant-block {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 .message-section {
@@ -1397,9 +1440,20 @@ const hasContent = computed(() => props.messages.length > 0)
 }
 .assistant-reply {
   min-width: 0;
+  margin-block: 2px 4px;
+  padding: 12px clamp(10px, 2.2cqi, 20px) 13px;
+  border-inline-start: 2px solid color-mix(in srgb, var(--arc-primary) 58%, var(--arc-border));
+  background: color-mix(in srgb, var(--arc-bg-weak) 55%, transparent);
+  border-radius: 0 8px 8px 0;
+  font-size: 14px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
 }
-.assistant-reply :deep(:is(h1, h2, h3, h4):first-child) {
-  margin-top: 0;
+.assistant-reply :deep(div > :first-child) {
+  margin-block-start: 0;
+}
+.assistant-reply :deep(div > :last-child) {
+  margin-block-end: 0;
 }
 .assistant-head {
   display: flex;
@@ -1411,7 +1465,8 @@ const hasContent = computed(() => props.messages.length > 0)
   margin-bottom: 0;
 }
 .assistant-mark {
-  display: none;
+  display: inline-flex;
+  flex: 0 0 auto;
   width: 20px;
   height: 20px;
   align-items: center;
@@ -1421,9 +1476,9 @@ const hasContent = computed(() => props.messages.length > 0)
   color: var(--arc-primary);
 }
 .assistant-name {
-  color: var(--arc-text-hint);
-  font-size: 11px;
-  font-weight: 500;
+  color: var(--arc-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
   letter-spacing: 0.01em;
 }
 .assistant-time {
@@ -1455,7 +1510,8 @@ const hasContent = computed(() => props.messages.length > 0)
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.assistant-state.streaming {
+.assistant-state.streaming,
+.assistant-state.waiting {
   color: var(--arc-primary);
 }
 .assistant-state.done {
@@ -1582,6 +1638,28 @@ const hasContent = computed(() => props.messages.length > 0)
   border-top: 1px solid var(--arc-border);
   margin: 12px 0;
 }
+.assistant-reply :deep(p) { margin-block-end: 0.8em; }
+.assistant-reply :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  margin: 1.2em 0 0.35em;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.assistant-reply :deep(h1) { font-size: 1.42em; }
+.assistant-reply :deep(h2) { font-size: 1.24em; }
+.assistant-reply :deep(h3) { font-size: 1.1em; }
+.assistant-reply :deep(li::marker) { color: var(--arc-primary); }
+.assistant-reply :deep(li > p) { margin-block: 0.25em; }
+.assistant-reply :deep(blockquote) {
+  padding: 7px 12px;
+  border-inline-start-color: color-mix(in srgb, var(--arc-primary) 42%, var(--arc-border));
+  background: var(--arc-bg-surface);
+  border-radius: 0 5px 5px 0;
+}
+.assistant-reply :deep(blockquote > :last-child) { margin-block-end: 0; }
+.assistant-reply :deep(pre) { background: var(--arc-bg-surface); border: 1px solid var(--arc-border); }
+.assistant-reply :deep(th) { background: var(--arc-bg-weak); color: var(--arc-text-primary); text-align: start; }
+.assistant-reply :deep(td) { background: var(--arc-bg-surface); }
+.assistant-reply :deep(:is(th, td)) { padding: 6px 10px; vertical-align: top; }
 .cursor {
   display: inline-block;
   animation: blink 1s steps(2) infinite;

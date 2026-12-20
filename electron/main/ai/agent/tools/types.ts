@@ -16,8 +16,17 @@ export type ToolContext = {
   onProgress?: (message: string) => void
 }
 
+export type ProjectReadRange = {
+  kind: 'character' | 'worldview'
+  id: string
+  start: number
+  end: number
+  total: number
+}
+
 export type ToolHandlerResult = {
   content: string
+  projectReadRange?: ProjectReadRange
   /** Source-linked excerpt from this result that can replace it in later model requests. */
   contextExcerpt?: string
   isError?: boolean

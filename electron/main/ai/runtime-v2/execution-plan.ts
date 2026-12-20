@@ -38,6 +38,7 @@ import { ensureWorkspaceDb } from '../../workspace-store'
 import { type ToolFactory } from './agent-loop'
 import type { ResolveTurnExecutionPlan } from './ipc'
 import { getProjectView, type SnapshotAccessor } from './providers/shared'
+import { resolveBatchGoals } from './batch-goals'
 import { saveRuntimeKnowledgeDocument } from './knowledge-writer'
 import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger'
 import { createRuntimePlan, type AssistantRuntimePlan } from './planner'
@@ -246,6 +247,7 @@ export function createExecutionPlanner(
       maxSteps,
       runtimePlan,
       evidenceLedger,
+      batchGoals: resolveBatchGoals(request.userMessage, getProjectView(snapshot, session.projectId)?.workspace),
       skillPlan: {
         mode: skillPolicy.mode,
         items: matchedSkillDefs.map((skill) => ({
