@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronDown, RefreshCw, ScrollText } from 'lucide-vue-next'
+import { BookOpen, ChevronDown, Clock3, Cpu, Layers, MessageSquareText, RefreshCw, ScrollText, Timer } from 'lucide-vue-next'
 import { NModal, NSelect, NTag } from 'naive-ui'
+import AiLogRequestTable from './AiLogRequestTable.vue'
+import AiLogResponsePreview from './AiLogResponsePreview.vue'
 import { useAppStore } from '@/stores/app'
 import { formatTokenCount } from '@/features/ai/tokenCount'
+import { formatDuration } from '@/features/ai/logFormatting'
 import { toIpcPayload } from '@/utils/ipcPayload'
 import type { AiRunRecord } from '@/types/app'
 
@@ -13,19 +16,6 @@ const fetchedModels = ref<Array<{ id: string }>>([])
 const logVisible = ref(false)
 const LOG_PAGE_SIZE = 30
 const visibleLogCount = ref(LOG_PAGE_SIZE)
-const requestPhases = {
-  initial: '首轮',
-  'tool-continuation': '工具后续',
-  'staging-recovery': '暂存补齐',
-  'final-synthesis': '收尾'
-} as const
-const requestStatuses = { ok: '成功', error: '失败', canceled: '已取消' } as const
-const requestTokenFields = [
-  { key: 'inputTokens', label: '输入' },
-  { key: 'cacheReadTokens', label: '缓存读取' },
-  { key: 'cacheWriteTokens', label: '缓存写入' },
-  { key: 'outputTokens', label: '输出' }
-] as const
 
 const profileOptions = computed(() =>
   appStore.appSettings.aiProfiles.map(p => ({ label: p.name, value: p.id }))
@@ -175,13 +165,6 @@ function formatTime(value?: string): string {
   })
 }
 
-function formatDuration(durationMs?: number): string {
-  if (!durationMs || durationMs <= 0) return '未记录'
-  if (durationMs < 1000) return `${durationMs}ms`
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`
-  return `${(durationMs / 60_000).toFixed(1)}min`
-}
-
 function formatTokenUsage(run: AiRunRecord, exact = false): string {
   const total = formatTokenCount(run.usage?.totalTokens, exact)
   const prompt = formatTokenCount(run.usage?.promptTokens, exact)
@@ -285,17 +268,21 @@ function loadMoreAiRunLogs(): void {
 
   <n-modal
     v-if="logVisible"
-    :show="logVisible"
+    v-model:show="logVisible"
     preset="card"
     class="ai-log-modal"
     :bordered="false"
-    :style="{ width: 'min(680px, calc(100vw - 24px))' }"
-    @close="logVisible = false"
+    :style="{ width: 'min(740px, calc(100vw - 24px))', borderRadius: '12px', overflow: 'hidden' }"
+    header-style="padding: 14px 18px; border-bottom: 1px solid var(--arc-border)"
+    content-style="padding: 0"
   >
-    <div class="ai-log-modal__summary">
-      <strong>AI 调用日志</strong>
-      <span>全部调用 · {{ aiRunLogs.length }} 条记录</span>
-    </div>
+    <template #header>
+      <div class="ai-log-modal__summary">
+        <ScrollText :size="18" />
+        <strong>AI 调用日志</strong>
+        <span>共 {{ aiRunLogs.length }} 条记录</span>
+      </div>
+    </template>
 
     <div v-if="!aiRunLogs.length" class="ai-log-empty">
       还没有任何 AI 调用日志。
@@ -306,63 +293,43 @@ function loadMoreAiRunLogs(): void {
         v-for="item in visibleAiRunLogs"
         :key="item.run.id"
         class="ai-log-card"
-        :class="`ai-log-card--${item.run.status}`"
       >
         <div class="ai-log-card__head">
-          <div class="ai-log-card__title">
-            <div class="ai-log-card__title-row">
-              <strong>{{ item.taskLabel }}</strong>
-              <span class="ai-log-card__run-id">#{{ item.run.id.slice(-6) }}</span>
-            </div>
-            <span>{{ item.run.provider }} / {{ item.run.model }}</span>
-          </div>
+          <strong>{{ item.taskLabel }}</strong>
           <n-tag size="small" :type="statusMeta[item.run.status]?.type || 'default'" :bordered="false">
             {{ statusMeta[item.run.status]?.label || item.run.status }}
           </n-tag>
+          <span class="ai-log-card__run-id" :title="item.run.id">#{{ item.run.id.slice(-6) }}</span>
+          <span class="ai-log-card__time"><Clock3 :size="13" />开始 {{ item.startedAt }}</span>
         </div>
 
         <div class="ai-log-card__meta">
-          <span v-if="item.projectTitle">关联项目：{{ item.projectTitle }}</span>
-          <span>开始：{{ item.startedAt }}</span>
-          <span>耗时：{{ item.duration }}</span>
-          <span class="ai-log-token-count" :title="item.exactTokenUsage">{{ item.tokenUsage }}</span>
+          <span><Cpu :size="14" />{{ item.run.provider }} / {{ item.run.model }}</span>
+          <span v-if="item.projectTitle || item.chapterTitle">
+            <BookOpen :size="14" />{{ [item.projectTitle, item.chapterTitle].filter(Boolean).join(' / ') }}
+          </span>
         </div>
-
-        <div v-if="item.chapterTitle" class="ai-log-card__chapter">
-          关联章节：{{ item.chapterTitle }}
-        </div>
-
-        <details v-if="item.run.modelRequests?.length" class="ai-log-card__chapter">
-          <summary>模型请求 · {{ item.run.modelRequests.length }} 次</summary>
-          <div v-for="(request, index) in item.run.modelRequests" :key="index" class="ai-log-request">
-            <div>
-              {{ index + 1 }}. {{ requestPhases[request.phase] }} {{ request.step }} · {{ requestStatuses[request.status] }}
-              <template v-if="request.httpStatus"> · HTTP {{ request.httpStatus }}</template>
-              <template v-if="request.finishReason"> · {{ request.finishReason }}</template>
-              · {{ request.durationMs }} ms
-            </div>
-            <div class="ai-log-request__tokens">
-              <span v-for="field in requestTokenFields" :key="field.key" :title="formatTokenCount(request[field.key], true)">
-                {{ field.label }} <strong>{{ formatTokenCount(request[field.key]) }}</strong>
-              </span>
-            </div>
-          </div>
-        </details>
 
         <div v-if="item.run.responsePreview" class="ai-log-card__preview">
-          <span class="ai-log-card__section-label">响应预览</span>
-          {{ item.run.responsePreview }}
+          <div class="ai-log-card__section-label"><MessageSquareText :size="14" />响应预览</div>
+          <AiLogResponsePreview :content="item.run.responsePreview" />
         </div>
 
         <div v-if="item.run.error" class="ai-log-card__error">
-          <span class="ai-log-card__section-label">错误信息</span>
-          {{ item.run.error }}
+          <div class="ai-log-card__section-label">错误信息</div>
+          <div>{{ item.run.error }}</div>
+        </div>
+
+        <div class="ai-log-card__meta">
+          <span><Timer :size="14" />耗时 {{ item.duration }}</span>
+          <span :title="item.exactTokenUsage"><Layers :size="14" />{{ item.tokenUsage }}</span>
+          <span v-if="item.finishedAt" class="ai-log-card__time">结束 {{ item.finishedAt }}</span>
         </div>
 
         <div class="ai-log-card__foot">
-          <span class="ai-log-chip">工具读取：{{ item.readStats.reads }} 次 / 命中资料：{{ item.readStats.hits }} 条</span>
-          <span v-if="item.run.repairTriggered" class="ai-log-chip">触发过结构化修复</span>
-          <span v-if="item.finishedAt" class="ai-log-chip">结束：{{ item.finishedAt }}</span>
+          <AiLogRequestTable v-if="item.run.modelRequests?.length" :requests="item.run.modelRequests" />
+          <span>工具读取 {{ item.readStats.reads }} 次 · 命中资料 {{ item.readStats.hits }} 条</span>
+          <span v-if="item.run.repairTriggered" class="ai-log-card__repair">已触发结构化修复</span>
         </div>
       </article>
 
@@ -454,223 +421,133 @@ function loadMoreAiRunLogs(): void {
   transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 
-.ai-log-modal :deep(.n-card) {
-  border-radius: 18px;
-  overflow: hidden;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--arc-bg-surface) 96%, white 4%) 0%, var(--arc-bg-surface) 100%);
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
-}
-
-.ai-log-modal :deep(.n-card-header) {
-  display: none;
-}
-
-.ai-log-modal :deep(.n-card__content) {
-  padding: 18px;
+.ai-log-modal__summary,
+.ai-log-card__head,
+.ai-log-card__meta,
+.ai-log-card__foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
 }
 
 .ai-log-modal__summary {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 8px;
+  color: var(--arc-primary);
 }
 
 .ai-log-modal__summary strong {
   color: var(--arc-text-primary);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 16px;
 }
 
 .ai-log-modal__summary span {
   color: var(--arc-text-secondary);
   font-size: 12px;
+  font-weight: 400;
 }
 
 .ai-log-empty {
-  padding: 28px 18px;
-  border: 1px dashed color-mix(in srgb, var(--arc-primary) 18%, var(--arc-border));
-  border-radius: 14px;
-  color: var(--arc-text-hint);
+  padding: 48px 16px;
+  color: var(--arc-text-secondary);
   text-align: center;
-  background: var(--arc-bg-weak);
 }
 
 .ai-log-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: min(62vh, 620px);
-  overflow: auto;
-  padding-right: 4px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-height: min(74vh, 760px, calc(100vh - 96px));
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--arc-bg-body);
 }
 
 .ai-log-card {
-  position: relative;
-  padding: 14px 16px 16px;
+  --log-accent: color-mix(in srgb, var(--arc-primary) 70%, var(--arc-text-primary));
+  padding: 14px 16px;
   border: 1px solid var(--arc-border);
-  border-radius: 14px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--arc-bg-surface) 94%, white 6%) 0%, var(--arc-bg-surface) 100%);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
-}
-
-.ai-log-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--arc-border) 70%, transparent);
-}
-
-.ai-log-card--success::before {
-  background: linear-gradient(180deg, #10b981 0%, #34d399 100%);
-}
-
-.ai-log-card--error::before {
-  background: linear-gradient(180deg, #ef4444 0%, #f87171 100%);
-}
-
-.ai-log-card--running::before {
-  background: linear-gradient(180deg, #3b82f6 0%, #60a5fa 100%);
-}
-
-.ai-log-card--canceled::before {
-  background: linear-gradient(180deg, #f59e0b 0%, #fbbf24 100%);
+  border-radius: var(--arc-radius-lg);
+  background: var(--arc-bg-surface);
+  color: var(--arc-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .ai-log-card__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
-.ai-log-card__title {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.ai-log-card__title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.ai-log-card__title strong {
+.ai-log-card__head strong {
   color: var(--arc-text-primary);
   font-size: 15px;
-  letter-spacing: -0.02em;
-}
-
-.ai-log-card__title span {
-  color: var(--arc-text-hint);
-  font-size: 12px;
-  word-break: break-all;
 }
 
 .ai-log-card__run-id {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--arc-bg-weak);
-  color: var(--arc-text-hint);
-  font-size: 11px;
-  letter-spacing: 0.03em;
+  font-family: Consolas, monospace;
+  color: color-mix(in srgb, var(--arc-text-secondary) 70%, var(--arc-text-hint));
+}
+
+.ai-log-card__time {
+  margin-left: auto;
 }
 
 .ai-log-card__meta,
 .ai-log-card__foot {
+  margin-top: 8px;
+}
+
+.ai-log-card__meta span,
+.ai-log-card__time,
+.ai-log-card__section-label {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  margin-top: 10px;
-  color: var(--arc-text-hint);
-  font-size: 12px;
+  align-items: center;
+  gap: 6px;
 }
 
-.ai-log-card__chapter {
-  margin-top: 10px;
-  color: var(--arc-text-secondary);
-  font-size: 12px;
+.ai-log-card svg {
+  flex-shrink: 0;
 }
 
-.ai-log-request {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--arc-border);
-  overflow-wrap: anywhere;
-}
-
-.ai-log-request__tokens {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  margin-top: 3px;
-  color: var(--arc-text-hint);
-}
-
-.ai-log-token-count,
-.ai-log-request__tokens strong {
-  color: var(--arc-text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.ai-log-card__preview {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--arc-primary) 10%, var(--arc-border));
-  border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--arc-primary) 4%, var(--arc-bg-surface)) 0%, var(--arc-bg-weak) 100%);
-  color: var(--arc-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-
+.ai-log-card__preview,
 .ai-log-card__error {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, #ef4444 24%, var(--arc-border));
-  border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, #ef4444 10%, var(--arc-bg-surface)) 0%, color-mix(in srgb, #ef4444 5%, var(--arc-bg-surface)) 100%);
-  color: #b91c1c;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
+  margin: 12px 0;
+  padding: 10px 14px 12px;
+  border-radius: var(--arc-radius-md);
+  background: color-mix(in srgb, var(--arc-primary) 3%, var(--arc-bg-weak));
 }
 
 .ai-log-card__section-label {
-  display: block;
   margin-bottom: 6px;
-  color: var(--arc-text-hint);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  color: var(--log-accent);
+  font-weight: 600;
 }
 
-.ai-log-chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--arc-bg-weak);
-  color: var(--arc-text-secondary);
+.ai-log-card__error {
+  background: color-mix(in srgb, var(--arc-danger) 7%, var(--arc-bg-surface));
+  color: var(--arc-danger);
+}
+
+.ai-log-card__error .ai-log-card__section-label {
+  color: inherit;
+}
+
+.ai-log-card__error > :last-child {
+  white-space: pre-wrap;
+}
+
+.ai-log-card__foot {
+  padding-top: 9px;
+  border-top: 1px solid var(--arc-border);
+}
+
+.ai-log-card__repair {
+  color: var(--arc-warning);
 }
 
 .ai-log-load-more {
   display: flex;
-  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -690,21 +567,17 @@ function loadMoreAiRunLogs(): void {
   color: var(--arc-text-primary);
 }
 
-@media (max-width: 900px) {
-  .ai-log-modal {
-    width: calc(100vw - 14px);
+@media (max-width: 600px) {
+  .ai-log-list {
+    padding: 8px;
   }
 
-  .ai-log-modal :deep(.n-card__content) {
-    padding: 14px;
+  .ai-log-card {
+    padding: 12px;
   }
-}
 
-@media (max-width: 640px) {
-  .ai-log-modal__summary {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+  .ai-log-card__time {
+    margin-left: 0;
   }
 }
 
