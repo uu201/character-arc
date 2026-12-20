@@ -4,6 +4,26 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.24.0] - 2026-12-20
+
+- **资料检索与续读**支持多关键词跨模块搜索，并返回匹配的原文。可按标题或编号精读世界观正文，长条目会显示已读范围和续读位置。
+- **长篇核对**可按章节范围追踪人物或道具的出现，辅助核对人物状态、时间线和伏笔。
+- **创作助手**更准确地识别指定或排除的技能，批量修改前核对目标，执行后检查实际暂存结果。对话内集中显示思考和工具进度，并减少重复发送的长内容。
+- **AI 调用日志**支持 Markdown 回复预览，并按请求展示状态、结束原因、耗时和用量。
+
+### 下载说明
+
+版本发布后，打开 [v1.24.0 发布页][1.24.0]，在「Assets（下载文件）」中按系统和芯片选择安装包。
+
+- **Windows Intel／AMD 电脑**下载 `CharacterArc-1.24.0-x64-setup.exe`。
+- **Windows ARM 电脑**下载 `CharacterArc-1.24.0-arm64-setup.exe`。
+- **Mac（Apple M 系列芯片）**下载 `CharacterArc-1.24.0-mac-arm64.dmg`，也可选同架构的 `.zip`。
+- **Mac（Intel 芯片）**下载 `CharacterArc-1.24.0-mac-x64.dmg`，也可选同架构的 `.zip`。
+- **Linux Intel／AMD 电脑**下载 `CharacterArc-1.24.0-linux-x86_64.AppImage`，Debian、Ubuntu 也可选 `CharacterArc-1.24.0-linux-amd64.deb`。
+- **Linux ARM 设备**下载 `CharacterArc-1.24.0-linux-arm64.AppImage`，Debian、Ubuntu 也可选 `CharacterArc-1.24.0-linux-arm64.deb`。
+
+[1.24.0]: https://github.com/uu201/character-arc/releases/tag/v1.24.0
+
 ## [1.23.8] - 2026-12-17
 
 - **项目写作风格**可关闭、选用六种内置预设或自定义提示词，设置时可实时预览完整提示词。各 AI 写作功能统一使用这项设置，新项目默认关闭。
