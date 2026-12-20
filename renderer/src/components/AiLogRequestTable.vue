@@ -42,11 +42,13 @@ const tokenFields = [
               系统 {{ request.systemChars }} 字符 · {{ request.toolCount }} 个工具定义 {{ request.toolSchemaChars }} 字符 · 结果 {{ request.toolResultChars }} 字符
             </small>
           </th>
-          <td :class="request.status" :title="request.httpStatus ? `HTTP ${request.httpStatus}` : undefined">
+          <td class="request-status" :class="request.status" :title="request.httpStatus ? `HTTP ${request.httpStatus}` : undefined">
             {{ statuses[request.status] }}
             <span v-if="request.httpStatus && request.httpStatus !== 200">HTTP {{ request.httpStatus }}</span>
           </td>
-          <td :title="request.finishReason">{{ formatFinishReason(request.finishReason) }}</td>
+          <td class="finish-reason" :title="request.finishReason">
+            <span>{{ formatFinishReason(request.finishReason) }}</span>
+          </td>
           <td
             v-for="field in tokenFields"
             :key="field.key"
@@ -69,6 +71,7 @@ const tokenFields = [
 
 .ai-log-requests[open] {
   flex-basis: 100%;
+  container: log-requests / inline-size;
 }
 
 summary {
@@ -106,6 +109,14 @@ thead {
   background: var(--arc-bg-body);
 }
 
+thead th:first-child {
+  width: 100%;
+}
+
+th, .request-status, .finish-reason, .number {
+  white-space: nowrap;
+}
+
 tbody :is(th, td) {
   border-bottom: 1px solid var(--arc-border);
 }
@@ -135,7 +146,18 @@ tbody th, .duration {
 .number { text-align: right; }
 .tokens span { display: none; }
 
-@media (max-width: 700px) {
+.request-status span,
+.finish-reason span {
+  display: block;
+}
+
+.finish-reason span {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container log-requests (width < 640px) {
   table, tbody {
     display: block;
   }
@@ -158,8 +180,17 @@ tbody th, .duration {
     border: none;
   }
 
+  tbody th {
+    grid-column: 1 / 4;
+  }
+
+  .request-status, .finish-reason {
+    grid-column: span 2;
+  }
+
   .duration {
     grid-area: 1 / 4;
+    align-self: start;
   }
 
   .tokens {

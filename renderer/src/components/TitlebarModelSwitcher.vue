@@ -267,7 +267,7 @@ function loadMoreAiRunLogs(): void {
     preset="card"
     class="ai-log-modal"
     :bordered="false"
-    :style="{ width: 'min(740px, calc(100vw - 24px))', borderRadius: '12px', overflow: 'hidden' }"
+    :style="{ width: 'min(960px, calc(100vw - 24px))', borderRadius: '12px', overflow: 'hidden' }"
     header-style="padding: 14px 18px; border-bottom: 1px solid var(--arc-border)"
     content-style="padding: 0"
   >
