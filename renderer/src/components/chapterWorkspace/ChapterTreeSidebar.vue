@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeft, ChevronDown, ChevronsDownUp, FilePlus, FileText, FolderPlus, GripVertical, ListChecks, MoreVertical, Plus, Search } from 'lucide-vue-next'
+import { ChevronDown, ChevronsDownUp, FilePlus, FileText, FolderPlus, GripVertical, ListChecks, MoreVertical, PanelLeftClose, Plus, Search } from 'lucide-vue-next'
 import { NButton, NCheckbox, NDropdown, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, NTooltip, useDialog, useMessage } from 'naive-ui'
 import ChapterMetaDialog from './ChapterMetaDialog.vue'
 import { useAppStore } from '@/stores/app'
@@ -14,6 +14,7 @@ import { toIpcPayload } from '@/utils/ipcPayload'
 
 const emit = defineEmits<{
   navigate: []
+  collapse: []
 }>()
 
 const appStore = useAppStore()
@@ -854,14 +855,16 @@ function handleMenuSelect(key: string | number, chapter: ChapterDraft): void {
         <span class="dot" />
         {{ appStore.currentProject?.title || '未命名项目' }}
       </div>
-      <n-tooltip trigger="hover" placement="bottom">
-        <template #trigger>
-          <button class="icon-btn" @click="appStore.backToWorkbench()">
-            <ArrowLeft :size="14" />
-          </button>
-        </template>
-        返回工作台
-      </n-tooltip>
+      <button
+        type="button"
+        class="icon-btn collapse-sidebar"
+        title="收起章节目录"
+        aria-label="收起章节目录"
+        @click="emit('collapse')"
+      >
+        <PanelLeftClose :size="15" aria-hidden="true" />
+        <span>收起</span>
+      </button>
     </header>
 
     <div class="ts-toolbar">
@@ -1319,6 +1322,15 @@ function handleMenuSelect(key: string | number, chapter: ChapterDraft): void {
 }
 
 .icon-btn.flex { flex: 1; }
+
+.collapse-sidebar {
+  width: auto;
+  flex: 0 0 auto;
+  gap: 5px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+}
 
 .ts-toolbar {
   display: flex;

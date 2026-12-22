@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { Minimize } from 'lucide-vue-next'
 import ChapterTreeSidebar from './ChapterTreeSidebar.vue'
@@ -62,6 +62,7 @@ const MAX_AI_WIDTH = 600
 const aiOpen = ref(true)
 const focusMode = ref(false)
 const referenceOpen = ref(false)
+const sidebarCollapsed = ref(false)
 const sidebarDrawerVisible = ref(false)
 const viewportWidth = ref(typeof window === 'undefined' ? 1440 : window.innerWidth)
 const aiPanelWidth = ref(DEFAULT_AI_WIDTH)
@@ -73,28 +74,34 @@ const isCompact = computed(() => {
   return viewportWidth.value <= threshold
 })
 
+const dockedSidebarVisible = computed(() => !focusMode.value && !isCompact.value && !sidebarCollapsed.value)
+
+watch(isCompact, (compact) => {
+  if (!compact) sidebarDrawerVisible.value = false
+})
+
 const effectiveAiWidth = computed(() => {
   if (isCompact.value) return Math.min(aiPanelWidth.value, 320)
   return aiPanelWidth.value
 })
 
-const gridStyle = computed(() => {
-  if (focusMode.value) {
-    return { gridTemplateColumns: aiOpen.value ? `1fr 4px ${effectiveAiWidth.value}px` : '1fr' }
-  }
-  if (isCompact.value) {
-    return { gridTemplateColumns: aiOpen.value ? `1fr 4px ${effectiveAiWidth.value}px` : '1fr' }
-  }
-  return { gridTemplateColumns: aiOpen.value ? `280px 1fr 4px ${effectiveAiWidth.value}px` : '280px 1fr' }
-})
+const gridStyle = computed(() => ({
+  gridTemplateColumns: [
+    dockedSidebarVisible.value ? '280px' : '',
+    'minmax(0, 1fr)',
+    aiOpen.value ? `4px ${effectiveAiWidth.value}px` : ''
+  ].filter(Boolean).join(' ')
+}))
 
 const aiPanelRef = ref<InstanceType<typeof ChapterAiPanelV2> | null>(null)
+const editorPaneRef = ref<InstanceType<typeof ChapterEditorPane> | null>(null)
 
 function toggleAi(): void {
   aiOpen.value = !aiOpen.value
 }
 
 function toggleFocus(): void {
+  sidebarDrawerVisible.value = false
   focusMode.value = !focusMode.value
 }
 
@@ -103,8 +110,15 @@ function toggleReference(): void {
   localStorage.setItem('arc-chapter-reference-open', String(referenceOpen.value))
 }
 
-function toggleSidebar(): void {
-  sidebarDrawerVisible.value = !sidebarDrawerVisible.value
+function openSidebar(): void {
+  if (isCompact.value) sidebarDrawerVisible.value = true
+  else sidebarCollapsed.value = false
+}
+
+function collapseSidebar(): void {
+  if (isCompact.value) sidebarDrawerVisible.value = false
+  else sidebarCollapsed.value = true
+  nextTick(() => editorPaneRef.value?.focusSidebarToggle())
 }
 
 function handleSelectionAction(action: string, text: string): void {
@@ -169,9 +183,14 @@ function syncViewport(): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented) return
   if (event.key === 'F11') {
     event.preventDefault()
     toggleFocus()
+    return
+  }
+  if (event.key === 'Escape' && sidebarDrawerVisible.value) {
+    collapseSidebar()
     return
   }
   if (event.key === 'Escape' && referenceOpen.value) {
@@ -208,18 +227,25 @@ onBeforeUnmount(() => {
     :class="{ 'ai-open': aiOpen, focus: focusMode, compact: isCompact }"
     :style="gridStyle"
   >
-    <ChapterTreeSidebar v-if="!focusMode && !isCompact" class="ws-sidebar" />
+    <ChapterTreeSidebar
+      v-if="!focusMode && !isCompact"
+      v-show="dockedSidebarVisible"
+      class="ws-sidebar"
+      @collapse="collapseSidebar"
+    />
     <ChapterEditorPane
+      ref="editorPaneRef"
       class="ws-editor"
       :ai-open="aiOpen"
       :focus-mode="focusMode"
       :reference-open="referenceOpen"
-      :show-sidebar-toggle="!focusMode && isCompact"
+      :show-sidebar-toggle="!dockedSidebarVisible"
+      :sidebar-expanded="isCompact && sidebarDrawerVisible"
       :revision-context="revisionContext"
       @toggle-ai="toggleAi"
       @toggle-focus="toggleFocus"
       @toggle-reference="toggleReference"
-      @toggle-sidebar="toggleSidebar"
+      @toggle-sidebar="openSidebar"
       @selection-action="handleSelectionAction"
       @generate-draft="handleGenerateDraft"
     />
@@ -239,9 +265,9 @@ onBeforeUnmount(() => {
 
     <Transition name="sidebar-slide">
       <div v-if="isCompact && sidebarDrawerVisible && !focusMode" class="sidebar-overlay">
-        <div class="sidebar-backdrop" @click="sidebarDrawerVisible = false" />
+        <div class="sidebar-backdrop" @click="collapseSidebar" />
         <div class="sidebar-panel">
-          <ChapterTreeSidebar @navigate="sidebarDrawerVisible = false" />
+          <ChapterTreeSidebar @collapse="collapseSidebar" @navigate="sidebarDrawerVisible = false" />
         </div>
       </div>
     </Transition>
@@ -347,7 +373,7 @@ onBeforeUnmount(() => {
 
 .sidebar-panel {
   position: relative;
-  width: 300px;
+  width: min(300px, 100%);
   height: 100%;
   box-shadow: var(--arc-shadow-lg);
   z-index: 1;

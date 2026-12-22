@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlignLeft, BookOpen, Check, ChevronDown, ChevronRight, Eraser, Folder, FocusIcon, History, Maximize2, Menu, MessageSquareQuote, Minus, Minimize2, MoreHorizontal, Plus, RefreshCw, ShieldAlert, Sparkles, Type, Wand2, X } from 'lucide-vue-next'
+import { AlignLeft, ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, Eraser, Folder, FocusIcon, History, Maximize2, MessageSquareQuote, Minus, Minimize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, ShieldAlert, Sparkles, Type, Wand2, X } from 'lucide-vue-next'
 import { NAlert, NDropdown, NTag, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import SimpleChapterEditor from './SimpleChapterEditor.vue'
@@ -17,11 +17,12 @@ import { formatVolumeLabel } from '@/features/workspace/outlineVolumes'
 import { useAppStore } from '@/stores/app'
 import type { ChapterRevisionAttrs } from '@/features/chapters/revisionMark'
 
-const { aiOpen, focusMode, referenceOpen, showSidebarToggle, revisionContext = {} } = defineProps<{
+const { aiOpen, focusMode, referenceOpen, showSidebarToggle, sidebarExpanded = false, revisionContext = {} } = defineProps<{
   aiOpen: boolean
   focusMode: boolean
   referenceOpen: boolean
   showSidebarToggle?: boolean
+  sidebarExpanded?: boolean
   revisionContext?: Record<string, {
     turnIndex: number
     prompt: string
@@ -41,6 +42,11 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 const message = useMessage()
+const sidebarToggleRef = ref<HTMLButtonElement | null>(null)
+
+defineExpose({
+  focusSidebarToggle: () => sidebarToggleRef.value?.focus()
+})
 
 const FONT_LEVELS = [14, 15, 16, 17, 18, 20, 22]
 const fontIdx = ref(3)
@@ -525,20 +531,29 @@ onBeforeUnmount(() => {
 <template>
   <main class="editor-pane">
     <header v-if="!focusMode" class="ep-header">
-      <button
-        v-if="showSidebarToggle"
-        class="toolbtn sidebar-toggle"
-        title="展开章节目录"
-        aria-label="展开章节目录"
-        @click="emit('toggleSidebar')"
-      >
-        <Menu :size="14" />
-      </button>
-      <div class="breadcrumb">
-        <Folder :size="13" />
-        <span>{{ volumeLabel }}</span>
-        <ChevronRight :size="12" />
-        <span class="crumb-current">{{ currentChapter?.title || '未命名章节' }}</span>
+      <div class="ep-navigation">
+        <button type="button" class="toolbtn workbench-back" @click="appStore.backToWorkbench()">
+          <ArrowLeft :size="14" aria-hidden="true" />
+          <span>返回工作台</span>
+        </button>
+        <button
+          v-if="showSidebarToggle"
+          ref="sidebarToggleRef"
+          type="button"
+          class="toolbtn sidebar-toggle"
+          title="展开章节目录"
+          aria-label="展开章节目录"
+          :aria-expanded="sidebarExpanded"
+          @click="emit('toggleSidebar')"
+        >
+          <PanelLeftOpen :size="15" aria-hidden="true" />
+        </button>
+        <div class="breadcrumb">
+          <Folder class="crumb-volume" :size="13" aria-hidden="true" />
+          <span class="crumb-volume">{{ volumeLabel }}</span>
+          <ChevronRight class="crumb-volume" :size="12" aria-hidden="true" />
+          <span class="crumb-current" :title="currentChapter?.title">{{ currentChapter?.title || '未命名章节' }}</span>
+        </div>
       </div>
 
       <div class="ep-actions">
@@ -907,6 +922,26 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.ep-navigation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ep-navigation .workbench-back {
+  border: 1px solid var(--arc-border);
+  background: var(--arc-bg-weak);
+  color: var(--arc-text-primary);
+  font-weight: 600;
+}
+
+.ep-navigation .workbench-back:hover {
+  border-color: var(--arc-border-strong);
+  background: var(--arc-bg-surface-hover);
+}
+
 .breadcrumb {
   display: flex;
   align-items: center;
@@ -923,12 +958,15 @@ onBeforeUnmount(() => {
   color: var(--arc-text-hint);
 }
 
-.crumb-current {
-  color: var(--arc-text-primary);
-  font-weight: 500;
+.breadcrumb span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.crumb-current {
+  color: var(--arc-text-primary);
+  font-weight: 500;
 }
 
 .ep-actions {
@@ -1143,13 +1181,21 @@ onBeforeUnmount(() => {
   }
 }
 
-@container chapter-editor-pane (max-width: 420px) {
-  .breadcrumb {
-    display: none;
+@container chapter-editor-pane (max-width: 520px) {
+  .ep-header {
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 6px;
   }
 
+  .ep-navigation,
   .ep-actions {
-    margin-left: auto;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .crumb-volume {
+    display: none;
   }
 }
 
