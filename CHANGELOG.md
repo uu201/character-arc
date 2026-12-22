@@ -4,6 +4,27 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.24.1] - 2026-12-22
+
+### 创作助手
+
+- **先弄清要改哪几章。** 比如「润色 3 章」可能指第 3 章，也可能指 3 个章节。如果结合前文仍无法确定，助手会先请你确认范围。像「润色第 3 章」这样的明确指令可以直接处理。
+- **在对话里点选答案。** 需要你决定时，助手会给出确认卡片。你可以挑一个选项，也可以填写「自定义回答」。点「确认并继续」后，助手会按你的回答接着处理，卡片里也会保留你的选择。
+- **编辑重发时看清影响。** 短消息的编辑框更紧凑，输入多行内容时会自动展开。重发前会提示将丢弃多少轮后续对话和多少项暂存修改。已经写回项目的改动会保留。
+
+### 下载说明
+
+版本发布后，打开 [v1.24.1 发布页][1.24.1]，展开「Assets（下载文件）」，按你的系统和处理器选择：
+
+- **Windows Intel／AMD 电脑**下载 `CharacterArc-1.24.1-x64-setup.exe`。
+- **Windows ARM 电脑**下载 `CharacterArc-1.24.1-arm64-setup.exe`。
+- **Mac（Apple M 系列芯片）**下载 `CharacterArc-1.24.1-mac-arm64.dmg`，也可选同架构的 `.zip`。
+- **Mac（Intel 芯片）**下载 `CharacterArc-1.24.1-mac-x64.dmg`，也可选同架构的 `.zip`。
+- **Linux Intel／AMD 电脑**下载 `CharacterArc-1.24.1-linux-x86_64.AppImage`，Debian、Ubuntu 也可选 `CharacterArc-1.24.1-linux-amd64.deb`。
+- **Linux ARM 设备**下载 `CharacterArc-1.24.1-linux-arm64.AppImage`，Debian、Ubuntu 也可选 `CharacterArc-1.24.1-linux-arm64.deb`。
+
+[1.24.1]: https://github.com/uu201/character-arc/releases/tag/v1.24.1
+
 ## [1.24.0] - 2026-12-20
 
 - **资料检索与续读**支持多关键词跨模块搜索，并返回匹配的原文。可按标题或编号精读世界观正文，长条目会显示已读范围和续读位置。
