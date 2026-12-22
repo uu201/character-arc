@@ -1,6 +1,7 @@
 import type { AssistantTaskCheckpoint, StagedChangeKind } from '@shared/assistant-runtime'
 import type { ProjectReadRange } from '../agent/tools/types'
 import type { ProjectWorkspaceSnapshot } from './providers/shared'
+import type { AssistantIntent } from './intent-routing'
 
 const COLLECTIONS = [
   { kind: 'character', words: '人物卡|人设卡|角色卡|人物设定|角色设定|人设|人物|角色', key: 'characters', label: '人设卡' },
@@ -18,6 +19,28 @@ export type BatchGoals = {
   writing?: { minimum: number; targets: Target[]; kind?: StagedChangeKind }
 }
 
+function collectionTargets(collection: typeof COLLECTIONS[number], workspace?: ProjectWorkspaceSnapshot): Target[] {
+  return (workspace?.[collection.key] ?? []).map((row) => ({
+    kind: collection.kind, id: row.id, title: collection.label + '【' + ('name' in row ? row.name : row.title) + '】'
+  }))
+}
+
+export function resolveRoutedBatchGoals(route: AssistantIntent, workspace?: ProjectWorkspaceSnapshot): BatchGoals {
+  if (route.access === 'answer') return {}
+  const reading = COLLECTIONS.filter(({ kind }) => (kind === 'character' || kind === 'worldview') && route.readAll.includes(kind))
+    .flatMap((collection) => collectionTargets(collection, workspace))
+  const batch = route.access === 'chapter-write' || route.access === 'project-write' ? route.writeBatch : null
+  if (!batch) return { reading: reading.length ? reading : undefined }
+  const permitted = COLLECTIONS.filter(({ kind }) => route.access === 'project-write' || kind === 'chapter')
+  const targets = permitted.filter(({ kind }) => batch.all.includes(kind)).flatMap((collection) => collectionTargets(collection, workspace))
+  const kind = permitted.find(({ kind }) => kind === batch.kind)?.kind
+  const minimum = Math.max(batch.minimum ?? (batch.all.length ? 0 : 2), targets.length)
+  return {
+    reading: reading.length ? reading : undefined,
+    writing: minimum >= 2 ? { minimum, targets, kind } : undefined
+  }
+}
+
 function countFromText(value: string): number {
   if (/^\d+$/.test(value)) return Number(value)
   const digits = '零一二三四五六七八九'
@@ -28,13 +51,7 @@ function countFromText(value: string): number {
 
 export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceSnapshot): BatchGoals {
   const goal = message.replace(/\s+/g, '')
-  const targetsFor = (collection: typeof COLLECTIONS[number]): Target[] => (workspace?.[collection.key] ?? []).map((row) => ({
-    kind: collection.kind, id: row.id, title: collection.label + '【' + ('name' in row ? row.name : row.title) + '】'
-  }))
-  const all = (words: string) => {
-    const match = new RegExp('(?:所有|全部|每一?[张条个章位])(?:的)?(?:' + words + ')').exec(goal)
-    return match !== null && !/^(?:中|里)/.test(goal.slice(match.index + match[0].length))
-  }
+  const targetsFor = (collection: typeof COLLECTIONS[number]) => collectionTargets(collection, workspace)
   const readClause = goal.split(/[。！？，；]/).find((part) => /通读|读完|完整读取|逐[张条个]读|读一遍/.test(part))
   const cardCollections = COLLECTIONS.slice(0, 2)
   const readAllCards = readClause && /所有|全部|每[张条]|两类|都(?:读完|通读)|(?:通读|读完)(?:人设卡|人物卡|角色卡|世界观卡)(?:和|与|及|、|$)/.test(readClause)
@@ -42,7 +59,24 @@ export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceS
     ? cardCollections.filter(({ words }) => new RegExp(words).test(readClause)) : []
 
   const action = /新增|创建|生成|录入|补充|补上|补齐|统一|调整|修改|更新|润色|改写|重写|替换|删除|移除/
-  const countMatches = goal.matchAll(new RegExp(
+  // 数量和批量标记应属于写入指令，不能从点评、要求篇幅或讲述背景的分句借用。
+  const discussion = /点评|评析|评价|评论|看法|期待|读后感/
+  const chapterRef = /第[零一二两三四五六七八九十百\d]+章/
+  const chapterList = new RegExp('^(?:请)?(?:把|将)?' + chapterRef.source + '(?:(?:和|与|及|、)' + chapterRef.source + ')*$')
+  const clauses = message.split(/[。，！？；,.!?;\r\n]+/).map((clause) => clause.replace(/\s+/g, ''))
+  const writeClauses = clauses.map((clause) => {
+    const edit = action.exec(clause)
+    if (!edit || /^(?:过|了)/.test(clause.slice(edit.index + edit[0].length))) return false
+    const review = discussion.exec(clause)
+    return !review || (edit.index < review.index && !/^(?:生成|补充|补上)$/.test(edit[0]))
+  })
+  const writeGoal = clauses.filter((clause, index) => writeClauses[index] ||
+    (chapterList.test(clause) && (writeClauses[index - 1] || writeClauses[index + 1]))).join('，')
+  const all = (words: string) => {
+    const match = new RegExp('(?:所有|全部|每一?[张条个章位])(?:的)?(?:' + words + ')').exec(writeGoal)
+    return match !== null && !/^(?:中|里)/.test(writeGoal.slice(match.index + match[0].length))
+  }
+  const countMatches = writeGoal.matchAll(new RegExp(
     '(批量)?(' + action.source + ')(?:一下|为我)?(共计|总共|共|最近|前|后)?' +
     '(\\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])([张条个篇位章])', 'g'
   ))
@@ -51,14 +85,14 @@ export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceS
     unit !== '章' || batch || prefix || !/^\d+$/.test(count) || /^(?:新增|创建|生成|录入)$/.test(verb)
   )
   const explicitCount = countMatch ? countFromText(countMatch[4]) : 0
-  const countedObject = countMatch ? goal.slice(countMatch.index + countMatch[0].length) : ''
+  const countedObject = countMatch ? writeGoal.slice(countMatch.index + countMatch[0].length) : ''
   const countedKind = countMatch ? COLLECTIONS.find(({ words }) => new RegExp('^(?:' + words + ')').test(countedObject))?.kind : undefined
-  const writes = action.test(goal) && !/只(?:给|要|讨论)|仅(?:讨论|给出建议)|不要(?:修改|暂存|写入)|(?:修改|调整|改写)建议/.test(goal)
-  const wholeCollections = writes && !/新增|创建|生成|录入/.test(goal) && !/根据|参照|参考|按.*(?:分析|检查)/.test(goal)
+  const writes = writeGoal.length > 0 && !/只(?:给|要|讨论)|仅(?:讨论|给出建议)|不要(?:修改|暂存|写入)|(?:修改|调整|改写)建议/.test(goal)
+  const wholeCollections = writes && !/新增|创建|生成|录入/.test(writeGoal) && !/根据|参照|参考|按.*(?:分析|检查)/.test(writeGoal)
     ? COLLECTIONS.filter(({ words }) => all(words)) : []
   const targets = wholeCollections.flatMap(targetsFor)
-  const chapterRefs = new Set(goal.match(/第[零一二两三四五六七八九十百\d]+章/g))
-  const batch = writes && (wholeCollections.length > 0 || explicitCount >= 2 || chapterRefs.size >= 2 || /批量|分别|逐[一条个张章]/.test(goal))
+  const chapterRefs = new Set(writeGoal.match(new RegExp(chapterRef.source, 'g')))
+  const batch = writes && (wholeCollections.length > 0 || explicitCount >= 2 || chapterRefs.size >= 2 || /批量|分别|逐[一条个张章]/.test(writeGoal))
   return {
     reading: reading.length ? reading.flatMap(targetsFor) : undefined,
     writing: batch ? { targets, kind: countedKind, minimum: Math.max(explicitCount, chapterRefs.size, targets.length || 2) } : undefined

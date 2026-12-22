@@ -41,7 +41,7 @@ import type { ConversationManager } from './conversation-manager'
 import type { StagedChangesStore } from './staged-changes-store'
 import type { ChapterDraftOutcome, ChapterDraftTarget } from './tools/chapter-edit-draft'
 import { formatUnknownError } from '../error-message'
-import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
+import { claimsStagedChanges, omitUnverifiedStagingClaims, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
 import { createClarificationTool, createSkillInteractionTools } from './skill-interaction'
 import { filterToolsBySurface } from './permission'
 import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
@@ -341,7 +341,7 @@ export class AgentLoopCore {
     )
     const taskTools = availableTools.some((tool) => tool.definition.name.startsWith('stage_')) ? [task.tool()] : []
     const batchWrite = taskTools.length
-      ? options.batchGoals?.writing ?? resolveBatchGoals(options.resumeTask?.goal ?? options.turnInput.userMessage).writing
+      ? (options.batchGoals ?? resolveBatchGoals(options.resumeTask?.goal ?? options.turnInput.userMessage)).writing
       : undefined
     const readCoverage = options.batchGoals?.reading ? new BatchReadCoverage(options.batchGoals.reading) : undefined
     let pendingQuestion: SkillUserInputRequest | undefined
@@ -431,6 +431,7 @@ export class AgentLoopCore {
       if (options.signal.aborted) throw new Error('aborted')
       const streamedReply = stream.getText().trim()
       finalText = pendingReply(streamedReply ? streamedReply + '\n\n' : '') ?? result.finalText
+      const initialReply = streamedReply || finalText
       usage = result.usage
       agentIterations = result.iterations
       if (toolCalls.length === 0 && result.toolCalls.length > 0) {
@@ -445,6 +446,7 @@ export class AgentLoopCore {
       const readCheck = readCoverage?.summary()
       const hasUnread = readCheck?.complete === false
       const remainingSteps = Math.max(0, (params.maxSteps ?? 8) - agentIterations)
+      let recoveryReply = ''
       if (!pendingQuestion && (missingStaging || hasPendingTask || planGap || hasUnread) && remainingSteps > 0) {
         if ((missingStaging || hasPendingTask || planGap) && !taskTools.length) {
           throw new Error('当前场景没有可用的暂存工具，本轮没有实际生成暂存变更。')
@@ -471,6 +473,7 @@ export class AgentLoopCore {
         })
         if (options.signal.aborted) throw new Error('aborted')
         const recoveryPrefix = hasUnread || planGap ? '' : finalText + notice
+        recoveryReply = recovery.finalText
         const recoveryQuestion = pendingReply(recoveryPrefix)
         finalText = recoveryQuestion ?? recoveryPrefix + recovery.finalText
         agentIterations += recovery.iterations
@@ -491,22 +494,25 @@ export class AgentLoopCore {
       persistChapterProposals()
       task.publish()
       const checkpoint = task.snapshot()
+      let unchangedNotice = ''
       if (!pendingQuestion && unchangedChapters.length > 0 &&
         this.staged.listPreviews({ turnId }, sessionId).length === 0 && claimsStagedChanges(finalText)) {
-        const note = '\n\n本轮章节正文没有净变化，因此没有生成待审阅的章节暂存项。'
-        finalText += note
-        stream.handlers.onTextDelta(note)
+        unchangedNotice = '本轮章节正文没有净变化，因此没有生成待审阅的章节暂存项。'
+        finalText += '\n\n' + unchangedNotice
+        stream.handlers.onTextDelta('\n\n' + unchangedNotice)
       }
       const pendingSteps = checkpoint.steps.filter((step) => step.status === 'pending')
       const unverifiedPlan = batchWrite ? missingBatchPlan(batchWrite, checkpoint) : undefined
-      if (!pendingQuestion && unverifiedPlan) {
-        finalText = '【批量修改核验】目标清单尚未核验通过。' + unverifiedPlan + ' 实际暂存 ' + taskChanges().filter((change) => 'id' in change).length + ' 项。'
-      } else if (!pendingQuestion && pendingSteps.length > 0) {
+      if (!pendingQuestion && (unverifiedPlan || pendingSteps.length > 0)) {
         const stagedCount = checkpoint.steps.filter((step) => step.status === 'staged').length
-        const notice = `\n\n【任务核验】实际已暂存 ${stagedCount}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
-        if (batchWrite || (claimsStagedChanges(finalText) && /全部|所有|均已|都已|悉数/.test(finalText))) finalText = ''
-        finalText += notice
-        stream.handlers.onTextDelta(notice)
+        const notice = unverifiedPlan
+          ? '【批量修改核验】目标清单尚未核验通过。' + unverifiedPlan + ' 实际暂存 ' + taskChanges().filter((change) => 'id' in change).length + ' 项。'
+          : `【任务核验】实际已暂存 ${stagedCount}/${checkpoint.steps.length} 项，尚未全部完成。未完成：${pendingSteps.map((step) => step.title).join('；')}。可继续处理剩余目标，已暂存的内容无需重新生成。`
+        const replies = batchWrite ? [initialReply, recoveryReply, unchangedNotice] : [finalText]
+        const verifiedReplies = batchWrite || (claimsStagedChanges(finalText) && /全部|所有|均已|都已|悉数/.test(finalText))
+          ? replies.map(omitUnverifiedStagingClaims)
+          : replies
+        finalText = [...new Set(verifiedReplies.filter(Boolean)), notice].join('\n\n')
       } else if (!pendingQuestion && missingStaging && remainingSteps === 0) {
         throw new Error(`本次 ${params.maxSteps} 轮工具推理预算已用尽，但没有实际生成暂存变更；不能将本轮视为修改完成。请检查暂存区后继续。`)
       }

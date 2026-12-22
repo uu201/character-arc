@@ -65,16 +65,18 @@ export function createRuntimePlan(params: {
   request: TurnSendRequest
   settings?: AssistantExecutionSettings
   writable?: boolean
+  routing?: { intent: AssistantPlanIntent; requiresBatching: boolean }
 }): AssistantRuntimePlan {
   const limits = normalizeAssistantExecutionSettings(params.settings)
-  const intent = resolveIntent(params.request, params.surface)
-  const requiresBatching = params.surface.scope !== 'project' && shouldBatch(params.request.userMessage, intent)
+  const intent = params.routing?.intent ?? resolveIntent(params.request, params.surface)
+  const requiresBatching = params.routing?.requiresBatching ??
+    (params.surface.scope !== 'project' && shouldBatch(params.request.userMessage, intent))
   const isChapterSurface = params.surface.scope === 'chapter' || params.surface.scope === 'selection'
   const isEdit = intent === 'edit'
 
   // 全局场景下检测"指向章节但方向模糊"的编辑意图，追加提示阻止直接改正文。
   // 章节 surface 本就以改写为主，不注入此提示。
-  const vagueEditNote = !isChapterSurface && hasVagueChapterEditIntent(params.request.userMessage)
+  const vagueEditNote = !params.routing && !isChapterSurface && hasVagueChapterEditIntent(params.request.userMessage)
     ? buildVagueEditNote()
     : ''
 

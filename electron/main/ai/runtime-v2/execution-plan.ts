@@ -22,6 +22,7 @@ import { createSkillTools } from '../agent/tools/skill-tools'
 import { getAllSkills, getSkillById, isSkillAllowedByPolicy, resolveSkillEnabledOverrides, resolveTaskSkills } from '../skills'
 import type { SkillDefinition, SkillStageId } from '../skills'
 import { normalizeSettings, validateSettings } from '../settings'
+import { aiGenerateText } from '../generate'
 import { normalizeAssistantExecutionSettings } from '../../../shared/assistant-execution-settings'
 import { assembleContextBlock, contextBuilder, estimateTokens } from './context-builder'
 import { filterToolsBySurface, isToolAllowed, resolveAllowedMatchers } from './permission'
@@ -34,14 +35,15 @@ import { makeChapterManagementTools } from './tools/stage-chapter-management'
 import { makeStageEntitiesTools } from './tools/stage-entities'
 import { makeStageProjectEntityTools } from './tools/stage-project-entities'
 import { makeNovelTools } from './tools/novel-tools'
-import { canArchiveAudit, planTaskTools } from './tool-selection'
+import { canArchiveAudit } from './tool-selection'
+import { routeAssistantIntent, selectRoutedTools, type AssistantIntent } from './intent-routing'
 import { cosineSimilarity, embedTexts, providerSupportsEmbedding } from '../embedding-service'
 import { makeStoryStateTools } from './tools/story-state-tools'
 import { ensureWorkspaceDb } from '../../workspace-store'
 import { type ToolFactory } from './agent-loop'
 import type { ResolveTurnExecutionPlan } from './ipc'
 import { getProjectView, type SnapshotAccessor } from './providers/shared'
-import { resolveBatchGoals } from './batch-goals'
+import { resolveBatchGoals, resolveRoutedBatchGoals } from './batch-goals'
 import { saveRuntimeKnowledgeDocument } from './knowledge-writer'
 import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger'
 import { createRuntimePlan, type AssistantRuntimePlan } from './planner'
@@ -67,7 +69,7 @@ export interface CreateExecutionPlannerDeps {
 export function createExecutionPlanner(
   deps: CreateExecutionPlannerDeps
 ): ResolveTurnExecutionPlan {
-  return async ({ session, surface, request }) => {
+  return async ({ session, surface, request, signal, recentTurns, resumeGoal }) => {
     const snapshot = deps.snapshot.getSnapshot()
     const rawSettings = snapshot?.appSettings as AppSettings | undefined
     if (!rawSettings) {
@@ -82,17 +84,35 @@ export function createExecutionPlanner(
 
     // 1. Planner：先决定本轮是轻量对话、审计、修正还是分批任务。
     const { assistantMaxSteps: maxSteps } = normalizeAssistantExecutionSettings(settings)
-    const policy = request.skillPolicy ?? getProjectView(snapshot, session.projectId)?.project?.skillPolicy
-    const selection = request.resumeOfTurnId || request.userInputResponse || (policy?.mode === 'only' && policy.skillIds.length)
-      ? () => true
-      : planTaskTools(request.userMessage, request.intentHint)
+    const routing = resumeGoal || request.userInputResponse ? undefined : await routeAssistantIntent({
+      request, recentTurns, signal,
+      generate: (prompt, routingSignal) => aiGenerateText(settings, prompt, undefined, routingSignal, {
+        preferLowReasoning: true
+      })
+    })
+    const archiveAudit = canArchiveAudit(surface.id, routing
+      ? routing.intent === 'audit' && routing.archiveAudit
+      : request.intentHint === 'global-assistant-v2:audit')
+    const selection = routing
+      ? selectRoutedTools(routing.access, archiveAudit)
+      : (name: string) => name !== 'knowledge_save_document' || archiveAudit
+    const workspace = getProjectView(snapshot, session.projectId)?.workspace
+    const batchGoals = routing
+      ? resolveRoutedBatchGoals(routing, workspace)
+      : resolveBatchGoals(resumeGoal ?? request.userMessage, workspace)
     const allowed = resolveAllowedMatchers(surface)
     const hasTool = (name: string) => selection(name) && isToolAllowed(name, allowed)
     const writable = ['stage_chapter_edit', 'stage_story_state', 'stage_worldview', 'stage_character',
       'stage_outline', 'stage_project_metadata'].some(hasTool) || Boolean(surface.allowedTools?.some(
       pattern => pattern.startsWith('stage_') && selection(pattern)
     ))
-    const runtimePlan = createRuntimePlan({ surface, request, settings, writable })
+    const effectiveHint = !routing || (writable && request.intentHint?.endsWith(':' + routing.intent))
+      ? request.intentHint
+      : undefined
+    const runtimePlan = createRuntimePlan({
+      surface, request, settings, writable,
+      routing: routing && { intent: routing.intent, requiresBatching: Boolean(batchGoals.reading?.length || batchGoals.writing) }
+    })
     const evidenceLedger = createEvidenceLedger()
     const activeScopeRef = request.scopeRef ?? session.scopeRef
 
@@ -117,6 +137,8 @@ export function createExecutionPlanner(
       settings,
       snapshot,
       runtimePlan,
+      routing,
+      effectiveHint,
       activeScopeRef
     })
     const { projectId, skills: selectedSkills, policy: skillPolicy } = await resolveTaskSkills(skillTask)
@@ -133,9 +155,11 @@ export function createExecutionPlanner(
       surface: routedSurface,
       skillInteraction: skillPolicy.mode !== 'off' && canLoad &&
         isToolAllowed('skill_workflow', allowed) && isToolAllowed('skill_ask_user', allowed),
-      intentHint: request.intentHint,
+      intentHint: effectiveHint,
+      intent: routing?.intent,
       contextBlock: [
         runtimePlan.guidance,
+        routing && !writable ? '按用户要求的篇幅和深度作答。资料充分就结束本轮；修改意图含糊时先请用户澄清。' : '',
         skillPolicy.mode === 'off' ? '' : skillPlan.prompt,
         contextBlock
       ].filter(Boolean).join('\n\n---\n\n')
@@ -149,7 +173,7 @@ export function createExecutionPlanner(
     //    - 变更暂存：stage_chapter_* / stage_* 实体工具（闭包 turnId/sessionId）
     const currentChapterId = extractCurrentChapterId(activeScopeRef) ?? ''
 
-    const knowledgeTools = canArchiveAudit(surface.id, request.intentHint) ? createKnowledgeTools({
+    const knowledgeTools = archiveAudit && hasTool('knowledge_save_document') ? createKnowledgeTools({
       collectDocument: async (doc) => {
         if (doc.sourceType !== 'canon-fact' || doc.sourceLabel !== 'story-deep-audit' ||
           doc.metadata?.auditMode !== 'global-assistant-v2') {
@@ -274,7 +298,7 @@ export function createExecutionPlanner(
       maxSteps,
       runtimePlan,
       evidenceLedger,
-      batchGoals: resolveBatchGoals(request.userMessage, getProjectView(snapshot, session.projectId)?.workspace),
+      batchGoals,
       skillPlan: { mode: skillPolicy.mode, items: skillPlan.items }
     }
   }
@@ -293,6 +317,8 @@ function createV2SkillTask(params: {
   settings: AppSettings
   snapshot: ReturnType<SnapshotAccessor['getSnapshot']>
   runtimePlan: AssistantRuntimePlan
+  routing?: AssistantIntent
+  effectiveHint?: string
   activeScopeRef?: string
 }): AiTaskPayload {
   const view = getProjectView(params.snapshot, params.session.projectId)
@@ -318,8 +344,8 @@ function createV2SkillTask(params: {
       skillPolicy: params.request.skillPolicy ?? project?.skillPolicy,
       userPrompt: params.request.userMessage,
       originalUserPrompt: params.request.userMessage,
-      quickAction: params.request.intentHint ?? '',
-      stageId: resolveSkillStage(params.runtimePlan, params.surface, params.request.userMessage),
+      quickAction: params.effectiveHint ?? '',
+      stageId: params.routing ? params.routing.skillStage ?? undefined : resolveSkillStage(params.runtimePlan, params.surface, params.request.userMessage),
       chapterId: chapter?.id ?? '',
       chapterTitle: chapter?.title ?? '',
       chapterSummary: chapter?.summary ?? '',

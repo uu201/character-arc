@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { NCheckbox, NPopover, NRadio, NRadioGroup } from 'naive-ui'
-import { ArrowUp, ChevronDown, FileText, Paperclip, Sparkles, Square, Undo2, X } from 'lucide-vue-next'
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { NPopover } from 'naive-ui'
+import { ArrowUp, Ban, Check, ChevronDown, FileText, ListChecks, Paperclip, Sparkles, Square, Undo2, X } from 'lucide-vue-next'
 import type {
   SkillUseMode,
   SkillUsePolicy,
@@ -45,12 +45,27 @@ const emit = defineEmits<{
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDraggingAttachment = ref(false)
+const skillTriggerRef = ref<HTMLButtonElement | null>(null)
+const skillPanelRef = ref<HTMLElement | null>(null)
+const skillPolicyOpen = ref(false)
+const skillPolicyPlacement = ref<'top-start' | 'top-end'>('top-start')
+const skillPolicyBounds = ref({ maxWidth: '', maxHeight: '' })
+const skillPolicyId = useId()
 let lastEscapeAt = 0
 
-const skillPolicyLabel = computed(() => {
-  if (props.skillPolicy.mode === 'off') return '技能：不使用'
-  if (props.skillPolicy.mode === 'only') return `技能：仅使用（${props.skillPolicy.skillIds.length}）`
-  return '技能：自动'
+const skillModes = [
+  { value: 'auto', label: '自动匹配', detail: '按本轮任务挑选合适的技能', icon: Sparkles },
+  { value: 'only', label: '仅使用指定', detail: '从项目技能中手动选择', icon: ListChecks },
+  { value: 'off', label: '不使用技能', detail: '直接对话和使用项目工具', icon: Ban }
+] as const
+
+const skillPolicyStatus = computed(() => {
+  if (props.skillPolicy.mode === 'off') return '关闭'
+  if (props.skillPolicy.mode === 'only') {
+    const count = props.skillPolicy.skillIds.length
+    return count > 0 ? `已选 ${count} 项` : '待选择'
+  }
+  return '自动'
 })
 
 const sendDisabled = computed(() => (
@@ -60,6 +75,40 @@ const sendDisabled = computed(() => (
 ))
 
 const inputDisabled = computed(() => props.isStreaming || props.isEditing)
+
+watch(inputDisabled, (disabled) => {
+  if (disabled) skillPolicyOpen.value = false
+})
+
+function fitSkillPolicy(): void {
+  const trigger = skillTriggerRef.value?.getBoundingClientRect()
+  if (!trigger) return
+  const gutter = 14
+  const startSpace = window.innerWidth - trigger.left - gutter
+  const endSpace = trigger.right - gutter
+  const alignStart = startSpace >= 292 || startSpace >= endSpace
+  skillPolicyPlacement.value = alignStart ? 'top-start' : 'top-end'
+  skillPolicyBounds.value = {
+    maxWidth: Math.max(0, alignStart ? startSpace : endSpace) + 'px',
+    maxHeight: Math.max(0, Math.max(trigger.top, window.innerHeight - trigger.bottom) - gutter) + 'px'
+  }
+}
+
+watch(skillPolicyOpen, async (open, _previous, onCleanup) => {
+  if (!open) return
+  fitSkillPolicy()
+  window.addEventListener('resize', fitSkillPolicy)
+  onCleanup(() => window.removeEventListener('resize', fitSkillPolicy))
+  await nextTick()
+  if (skillPolicyOpen.value) {
+    skillPanelRef.value?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus({ preventScroll: true })
+  }
+})
+
+function closeSkillPolicy(): void {
+  skillPolicyOpen.value = false
+  skillTriggerRef.value?.focus()
+}
 
 function setSkillMode(mode: SkillUseMode): void {
   emit('update:skill-policy', { ...props.skillPolicy, mode })
@@ -234,43 +283,80 @@ watch(
             <Paperclip :size="14" />
           </button>
           <span v-if="props.modeLabel" class="mode-chip">{{ props.modeLabel }}</span>
-          <NPopover trigger="click" placement="top-end" :show-arrow="false" :disabled="props.isStreaming || props.isEditing">
+          <NPopover
+            v-model:show="skillPolicyOpen"
+            trigger="click"
+            :placement="skillPolicyPlacement"
+            raw
+            :show-arrow="false"
+            :disabled="inputDisabled"
+          >
             <template #trigger>
               <button
+                ref="skillTriggerRef"
                 type="button"
                 class="skill-policy-trigger"
-                :disabled="props.isStreaming || props.isEditing"
-                :title="skillPolicyLabel"
+                :disabled="inputDisabled"
+                :aria-expanded="skillPolicyOpen"
+                :aria-controls="skillPolicyOpen ? skillPolicyId : undefined"
+                aria-haspopup="dialog"
               >
-                <Sparkles :size="13" />
-                <span>{{ skillPolicyLabel }}</span>
-                <ChevronDown :size="12" />
+                <Sparkles :size="14" aria-hidden="true" />
+                <span>技能</span>
+                <span class="skill-policy-status">{{ skillPolicyStatus }}</span>
+                <ChevronDown class="skill-policy-chevron" :size="11" aria-hidden="true" />
               </button>
             </template>
-            <div class="skill-policy-popover assistant-ui">
-              <strong>本对话技能规则</strong>
-              <NRadioGroup :value="props.skillPolicy.mode" @update:value="setSkillMode">
-                <div class="skill-mode-list">
-                  <NRadio value="auto">自动匹配</NRadio>
-                  <NRadio value="only">仅使用指定</NRadio>
-                  <NRadio value="off">不使用</NRadio>
-                </div>
-              </NRadioGroup>
-              <div v-if="props.skillPolicy.mode === 'only'" class="skill-only-list">
-                <span v-if="props.availableSkills.length === 0" class="skill-empty">当前项目没有已启用的可用技能。</span>
-                <template v-else>
-                  <NCheckbox
-                    v-for="skill in props.availableSkills"
-                    :key="skill.id"
-                    :checked="props.skillPolicy.skillIds.includes(skill.id)"
-                    @update:checked="toggleSkill(skill.id, $event)"
-                  >{{ skill.name }}</NCheckbox>
-                </template>
+            <div
+              :id="skillPolicyId"
+              ref="skillPanelRef"
+              class="skill-policy-popover assistant-ui"
+              :style="skillPolicyBounds"
+              role="dialog"
+              :aria-labelledby="skillPolicyId + '-title'"
+              @keydown.esc.stop.prevent="closeSkillPolicy"
+            >
+              <header class="skill-policy-header">
+                <strong :id="skillPolicyId + '-title'">技能使用规则</strong>
+                <span>仅影响当前对话</span>
+              </header>
+              <div class="skill-mode-list" role="radiogroup" :aria-labelledby="skillPolicyId + '-title'">
+                <label v-for="mode in skillModes" :key="mode.value" class="skill-mode-option">
+                  <input
+                    type="radio"
+                    :name="skillPolicyId"
+                    :value="mode.value"
+                    :checked="props.skillPolicy.mode === mode.value"
+                    @change="setSkillMode(mode.value)"
+                  />
+                  <span class="skill-mode-icon"><component :is="mode.icon" :size="15" aria-hidden="true" /></span>
+                  <span class="skill-option-copy">
+                    <strong>{{ mode.label }}</strong>
+                    <small>{{ mode.detail }}</small>
+                  </span>
+                  <Check class="skill-mode-check" :size="15" aria-hidden="true" />
+                </label>
               </div>
-              <small v-if="props.skillPolicy.mode === 'only' && props.skillPolicy.skillIds.length === 0" class="skill-warning">
-                请至少选择一个技能后再发送。
-              </small>
-              <small v-else class="skill-policy-note">该选择保留在当前对话中，不会修改项目默认规则。</small>
+              <div v-if="props.skillPolicy.mode === 'only'" class="skill-picker">
+                <div class="skill-picker-heading">
+                  <strong>可用技能</strong>
+                  <span aria-live="polite">已选 {{ props.skillPolicy.skillIds.length }} 项</span>
+                </div>
+                <p v-if="props.availableSkills.length === 0" class="skill-empty">当前项目没有已启用的技能。</p>
+                <div v-else class="skill-only-list" role="group" aria-label="可用技能">
+                  <label v-for="skill in props.availableSkills" :key="skill.id" class="skill-picker-option">
+                    <input
+                      type="checkbox"
+                      :checked="props.skillPolicy.skillIds.includes(skill.id)"
+                      @change="toggleSkill(skill.id, ($event.target as HTMLInputElement).checked)"
+                    />
+                    <span>{{ skill.name }}</span>
+                  </label>
+                </div>
+                <small v-if="props.availableSkills.length && !props.skillPolicy.skillIds.length" class="skill-warning">
+                  选择至少一个技能后即可发送。
+                </small>
+              </div>
             </div>
           </NPopover>
           <button
@@ -567,66 +653,187 @@ textarea::placeholder {
 }
 .skill-policy-trigger {
   min-width: 0;
-  max-width: 170px;
   height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
-  border: 0;
+  padding: 0 7px;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--arc-text-secondary);
-  font-size: 11.5px;
+  font: inherit;
+  font-size: 12px;
   cursor: pointer;
 }
-.skill-policy-trigger span {
+.skill-policy-trigger > svg {
+  flex-shrink: 0;
+}
+.skill-policy-status {
+  min-width: 0;
   overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--assistant-subtle, var(--arc-bg-weak));
+  color: var(--arc-text-secondary);
+  font-size: 10.5px;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.skill-policy-trigger:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--arc-primary) 50%, var(--arc-border));
+.skill-policy-trigger:hover:not(:disabled),
+.skill-policy-trigger[aria-expanded="true"] {
   color: var(--arc-text-primary);
   background: var(--assistant-subtle, var(--arc-bg-weak));
+}
+.skill-policy-trigger[aria-expanded="true"] {
+  border-color: var(--assistant-border, var(--arc-border));
+}
+.skill-policy-trigger[aria-expanded="true"] .skill-policy-chevron {
+  transform: rotate(180deg);
 }
 .skill-policy-trigger:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
 .skill-policy-popover {
-  width: min(320px, calc(100vw - 40px));
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 4px;
+  box-sizing: border-box;
+  width: min(292px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--assistant-border);
+  border-radius: 12px;
+  background: var(--assistant-surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 14%), 0 2px 6px rgb(0 0 0 / 6%);
 }
-.skill-policy-popover > strong {
+.skill-policy-header {
+  display: grid;
+  gap: 3px;
+  padding: 8px 9px 10px;
+}
+.skill-policy-header strong {
   color: var(--arc-text-primary);
   font-size: 13px;
+  font-weight: 650;
 }
-.skill-mode-list,
-.skill-only-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+.skill-policy-header span,
+.skill-option-copy small,
+.skill-picker-heading span,
+.skill-empty {
+  color: var(--arc-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
 }
-.skill-only-list {
-  max-height: 210px;
-  padding: 9px 10px;
-  overflow-y: auto;
-  border: 1px solid var(--arc-border);
+.skill-mode-list {
+  display: grid;
+  gap: 3px;
+}
+.skill-mode-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 15px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
   border-radius: 8px;
+  cursor: pointer;
 }
-.skill-empty,
-.skill-policy-note,
+.skill-mode-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.skill-mode-option:hover,
+.skill-picker-option:hover {
+  background: var(--assistant-subtle);
+}
+.skill-mode-option:has(:checked) {
+  border-color: var(--assistant-border);
+  background: var(--assistant-subtle);
+}
+.skill-mode-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--arc-text-secondary);
+  background: var(--assistant-subtle);
+}
+.skill-mode-option:has(:checked) .skill-mode-icon {
+  color: var(--assistant-action-fg);
+  background: var(--assistant-action-bg);
+}
+.skill-option-copy {
+  display: grid;
+  gap: 2px;
+}
+.skill-option-copy strong,
+.skill-picker-heading strong {
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.skill-mode-check {
+  visibility: hidden;
+}
+.skill-mode-option:has(:checked) .skill-mode-check {
+  visibility: visible;
+}
+.skill-policy-trigger:focus-visible,
+.skill-mode-option:has(input:focus-visible),
+.skill-picker-option:has(input:focus-visible) {
+  outline: 2px solid var(--arc-text-secondary);
+  outline-offset: -2px;
+}
+.skill-picker {
+  margin: 7px 3px 2px;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--assistant-border);
+}
+.skill-picker-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 5px;
+}
+.skill-only-list {
+  max-height: min(160px, 30dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.skill-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.skill-picker-option input {
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--assistant-action-bg);
+}
+.skill-empty {
+  margin: 2px 6px 4px;
+}
 .skill-warning {
-  color: var(--arc-text-hint);
+  display: block;
+  margin: 5px 6px 2px;
+  color: var(--arc-danger, #d03050);
   font-size: 11px;
   line-height: 1.5;
-}
-.skill-warning {
-  color: var(--arc-danger, #d03050);
 }
 
 @container (max-width: 420px) {
@@ -640,11 +847,6 @@ textarea::placeholder {
     width: 100%;
   }
 
-  .skill-policy-trigger {
-    max-width: none;
-    flex: 1 1 auto;
-    justify-content: center;
-  }
 }
 
 .composer:focus-within {

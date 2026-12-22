@@ -1,10 +1,12 @@
 import type { SurfaceDefinition } from '@shared/assistant-runtime'
 import type { ToolSelection } from './tool-selection'
+import type { AssistantPlanIntent } from './planner'
 
 export interface BuildAssistantSystemPromptParams {
   surface: SurfaceDefinition
   skillInteraction?: boolean
   intentHint?: string
+  intent?: AssistantPlanIntent
   contextBlock: string
   hasTool: ToolSelection
   writable: boolean
@@ -12,7 +14,7 @@ export interface BuildAssistantSystemPromptParams {
 
 /** Keep instructions for actions the current surface and task can actually perform. */
 export function buildAssistantSystemPrompt(params: BuildAssistantSystemPromptParams): string {
-  const { hasTool: has, surface, intentHint, writable } = params
+  const { hasTool: has, surface, intentHint, intent, writable } = params
   const lines = [
     '你是小说创作助手。用中文简洁作答，引用章节或条目用【名称】。遵循作者设定，承接最近讨论的目标，不杜撰事实或执行结果。只用本轮提供的工具。',
     '先用已有证据，缺什么查什么。资料充分就作答。预览不算通读。查全时按返回的 offset 续读，先读完本页 output_offset，再翻 result_offset 并将页内偏移归零。未完成请说明缺口。'
@@ -37,9 +39,9 @@ export function buildAssistantSystemPrompt(params: BuildAssistantSystemPromptPar
   } else {
     lines.push('本轮只读。仅回答或提供建议，不能声称已暂存或写回。')
   }
-  if (intentHint === 'global-assistant-v2:ingest') lines.push('录入模式。按资料类型将用户草稿拆为可审阅的暂存项。')
-  if (intentHint === 'global-assistant-v2:correct') lines.push('修正模式。先定位偏差，再作最小必要修改。')
-  if (intentHint === 'global-assistant-v2:audit') {
+  if (writable && (intent === 'ingest' || intentHint === 'global-assistant-v2:ingest')) lines.push('按资料类型将用户草稿拆为可审阅的暂存项。')
+  if (writable && (intent === 'correct' || intentHint === 'global-assistant-v2:correct')) lines.push('先定位偏差，再作最小必要修改。')
+  if (intent === 'audit' || intentHint === 'global-assistant-v2:audit') {
     lines.push('审计设定、人物行为、大纲、伏笔和约束，列出证据与风险等级。仅修法明确且低风险时提议修正。')
     if (has('knowledge_save_document')) lines.push('用 knowledge_save_document 归档一份审计报告，metadata 包含 auditMode=global-assistant-v2、riskCount、criticalCount。')
   }

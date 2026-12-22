@@ -1,7 +1,7 @@
 import type { Tool } from '../agent/tools/types'
 
-export function canArchiveAudit(surface: string, hint?: string): boolean {
-  return (surface === 'global-page' || surface === 'global-panel') && hint === 'global-assistant-v2:audit'
+export function canArchiveAudit(surface: string, requested: boolean): boolean {
+  return requested && (surface === 'global-page' || surface === 'global-panel')
 }
 
 const followUp = /继续|接着|上次|上述|方案|按你|按这个|工作流|skill|计划|顺便/i
@@ -19,12 +19,17 @@ const all: ToolSelection = () => true
 /** This is a relevance filter. The surface allowlist always runs independently. */
 export function planTaskTools(message: string, hint?: string): ToolSelection {
   const text = message.trim()
-  if (hint?.match(/:(ingest|correct|audit|continue)$/) || followUp.test(text)) return all
+  if (hint?.match(/:(ingest|correct|audit|continue)$/)) return all
   if (/^(你好|您好|谢谢|早上好|hello|hi)[呀啊哦！!。~～\s]*$/i.test(text)) return () => false
 
   const named = new Set(text.match(namedTool) ?? [])
   const action = text.replace(/(?:不要|无需|不必|禁止|不做|不作|不进行|不)(?:直接|实际|执行)?(?:修改|改动|变更|暂存|写回|保存|创建|新增|删除|调整|编辑|替换)(?:世界观卡|人物卡|角色卡)?/g, '')
-  const readOnly = explicitReadOnly.test(text) && !/暂存(?!区|记录|内容|结果|提案|变更)/.test(action)
+  // 已经发生的剧情调整可以是点评背景，例如「我调整了开头，请点评」。
+  const reviewAction = action.replace(/(?:调整|修改|更新|润色|改写|重写)(?:过|了)/g, '')
+  const reviewOnly = /点评|评析/.test(text) && !write.test(reviewAction) && !prose.test(reviewAction)
+    && ![...named].some((name) => name.startsWith('stage_'))
+  if (!reviewOnly && followUp.test(text)) return all
+  const readOnly = reviewOnly || (explicitReadOnly.test(text) && !/暂存(?!区|记录|内容|结果|提案|变更)/.test(action))
   if (readOnly) for (const name of named) if (name.startsWith('stage_')) named.delete(name)
   const state = !readOnly && stateWrite.test(action) && (write.test(action) || named.has('stage_story_state') || named.has('stage_story_state_delete'))
   const replaceText = /章|正文|选区|选中/.test(action) && /替换|改为|改成|重写|改写|修改正文/.test(action)

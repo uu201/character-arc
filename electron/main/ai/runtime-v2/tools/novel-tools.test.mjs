@@ -150,6 +150,7 @@ test('自然只读指令、点名工具和否定写入只注入相关定义，�
     ['请用 trace_entity 追踪道具流转，分析改名影响，只读。',['trace_entity','analyze_change_impact']],
     ['请按章查看角色状态快照，不要改动。',['read_story_state']],
     ['检查剧情连续性并核对正文。',['check_continuity','read_chapter_range','read_story_state']],
+    ['我调整了外传的叙事重点。接着分别点评第一章和第二章，写5000字以上。',['read_chapter_range','read_project_data']],
     ['只看上轮暂存提案。',['read_staged_changes']]
   ]) {
     const actual = visible(message)
@@ -166,6 +167,7 @@ test('自然只读指令、点名工具和否定写入只注入相关定义，�
   assert.ok(visible('从世界状态库删除一条规则').includes('stage_story_state_delete'))
   assert.ok(visible('把第一章正文的旧名改为新名并暂存，然后读工作稿').includes('stage_chapter_edit'))
   assert.deepEqual(visible('检查第一章并修改人物和大纲'),names)
+  assert.ok(visible('点评第一章后，帮我润色第二章。').includes('stage_chapter_edit'))
   assert.deepEqual(visible('继续'),names)
   assert.deepEqual(visible('检查项目','global-assistant-v2:audit'),names)
   assert.ok(!visible('只读').includes('knowledge_save_document'))
@@ -177,9 +179,9 @@ test('按任务提供工具，审计归档只对显式审计开放，分析与�
   assert.ok(!names('统计字数').includes('stage_chapter_edit'))
   assert.ok(names('润色第一章').includes('stage_chapter_edit'))
   assert.ok(names('继续').includes('stage_chapter_edit'))
-  assert.ok(canArchiveAudit('global-page','global-assistant-v2:audit'))
-  assert.ok(!canArchiveAudit('global-page','global-assistant-v2:chat'))
-  assert.ok(!canArchiveAudit('chapter-panel','global-assistant-v2:audit'))
+  assert.ok(canArchiveAudit('global-page',true))
+  assert.ok(!canArchiveAudit('global-page',false))
+  assert.ok(!canArchiveAudit('chapter-panel',true))
   const ledger = createEvidenceLedger()
   const tools = wrapToolsWithRuntimeBudget(all,{maxSearchToolCalls:1,maxReadToolCalls:1},ledger)
   for (const [name,blocked] of [['trace_entity',false],['analyze_change_impact',true],['check_continuity',false],['compare_chapters',true]]) {

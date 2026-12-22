@@ -9,14 +9,13 @@ import {
   Network,
   PanelLeftOpen,
   ShieldCheck,
-  Sparkles,
   Users,
-  Wrench,
   X
 } from 'lucide-vue-next'
 import type { SurfaceDefinition, TurnTruncateResult } from '@shared/assistant-runtime'
 import { useAppStore } from '@/stores/app'
 import { useAssistant } from '@/composables/useAssistant'
+import { globalAssistantPrompts } from '@/features/assistant/globalAssistantPrompts'
 import AssistantSessionList from './AssistantSessionList.vue'
 import AssistantMessages from './AssistantMessages.vue'
 import AssistantComposer from './AssistantComposer.vue'
@@ -43,41 +42,7 @@ const composerValue = computed({
   set: (v) => { assistant.composerValue.value = v }
 })
 
-type AssistantMode = 'ingest' | 'correct' | 'audit'
 
-const activeMode = ref<AssistantMode>('ingest')
-
-const modeOptions: Array<{
-  id: AssistantMode
-  label: string
-  description: string
-}> = [
-  { id: 'ingest', label: '录入', description: '沉淀设定、计划和创作记忆' },
-  { id: 'correct', label: '修正', description: '收束跑偏设定并产出暂存修改' },
-  { id: 'audit', label: '审计', description: '检查矛盾、OOC、伏笔和连续性' }
-]
-
-const quickActions: Record<AssistantMode, Array<{ label: string; prompt: string }>> = {
-  ingest: [
-    { label: '整理项目现状', prompt: '请读取项目资料，整理当前项目概况、下一步创作计划和需要沉淀的创作记忆。' },
-    { label: '录入设定草稿', prompt: '我会给你一段设定草稿，请拆成可写入的世界观、人物、组织、大纲或创作记忆暂存变更。' },
-    { label: '补全创作记忆', prompt: '请基于现有项目资料，补全当前状态、创作计划、待回收伏笔和素材清单。' }
-  ],
-  correct: [
-    { label: '修正跑偏设定', prompt: '请检查项目里可能跑偏或重复的设定，并把需要修正的内容产出为暂存变更。' },
-    { label: '统一人物口径', prompt: '请检查主要人物的定位、动机和关系是否有矛盾，并给出可暂存的修正方案。' },
-    { label: '调整大纲承接', prompt: '请检查大纲与现有章节的承接问题，必要时产出大纲或创作记忆的暂存修改。' }
-  ],
-  audit: [
-    { label: '全项目审计', prompt: '请审计当前项目的一致性风险，包括世界观矛盾、人物 OOC、大纲断裂、伏笔未回收和硬约束冲突。' },
-    { label: '伏笔审计', prompt: '请读取剧情线索、章节摘要和创作记忆，列出待回收伏笔、风险和建议处理顺序。' },
-    { label: '章节连续性审计', prompt: '请检查最近章节和大纲之间的连续性，指出问题并给出最小修正方案。' }
-  ]
-}
-
-const currentMode = computed(() =>
-  modeOptions.find((mode) => mode.id === activeMode.value) ?? modeOptions[0]
-)
 
 const assetLinks = computed(() => [
   { id: 'world', label: '世界观', count: appStore.worldviewEntries.length, icon: Globe2 },
@@ -88,20 +53,8 @@ const assetLinks = computed(() => [
   { id: 'project-knowledge', label: '知识', count: appStore.knowledgeDocuments.length, icon: FileCheck2 }
 ])
 
-function modeIcon(mode: AssistantMode) {
-  if (mode === 'audit') return ShieldCheck
-  if (mode === 'correct') return Wrench
-  return Sparkles
-}
-
 function fillQuickAction(prompt: string): void {
   composerValue.value = prompt
-}
-
-function sendWithMode(): void {
-  void assistant.send({
-    intentHint: `global-assistant-v2:${activeMode.value}`
-  })
 }
 
 function notifyTruncate(result: TurnTruncateResult, action: '撤回' | '重新分叉'): void {
@@ -120,9 +73,7 @@ async function handleUndoTurn(turnId: string): Promise<void> {
 }
 
 async function handleResendTurn(): Promise<void> {
-  const result = await assistant.resendEditedTurn({
-    intentHint: `global-assistant-v2:${activeMode.value}`
-  })
+  const result = await assistant.resendEditedTurn()
   if (result) notifyTruncate(result, '重新分叉')
 }
 
@@ -390,25 +341,11 @@ async function handleCommit(ids?: string[]): Promise<void> {
           <div class="starter-head">
             <div class="starter-kicker">项目创作</div>
             <h2>需要我做点什么？</h2>
-            <p class="starter-sub">{{ currentMode.description }}</p>
-          </div>
-
-          <div class="mode-switch" role="tablist" aria-label="助手模式">
-            <button
-              v-for="mode in modeOptions"
-              :key="mode.id"
-              type="button"
-              :class="{ active: activeMode === mode.id }"
-              @click="activeMode = mode.id"
-            >
-              <component :is="modeIcon(mode.id)" :size="14" />
-              <span>{{ mode.label }}</span>
-            </button>
           </div>
 
           <div class="quick-grid">
             <button
-              v-for="action in quickActions[activeMode]"
+              v-for="action in globalAssistantPrompts"
               :key="action.label"
               type="button"
               class="quick-card"
@@ -447,12 +384,11 @@ async function handleCommit(ids?: string[]): Promise<void> {
         :is-canceling="assistant.isCanceling.value"
         :is-editing="Boolean(assistant.editingTurnId.value)"
         :restored-label="assistant.restoredDraftLabel.value"
-        :mode-label="currentMode.label"
         :skill-policy="assistant.skillPolicy.value"
         :available-skills="assistant.availableSkills.value"
         :image-attachments="assistant.imageAttachments.value"
         :document-attachments="assistant.documentAttachments.value"
-        @send="sendWithMode"
+        @send="assistant.send()"
         @cancel="assistant.cancel()"
         @edit-last="assistant.startEditingLastTurn()"
         @clear-restored="assistant.clearRestoredDraft()"
@@ -635,42 +571,6 @@ async function handleCommit(ids?: string[]): Promise<void> {
   line-height: 1.4;
   font-weight: 550;
   letter-spacing: -.04em;
-}
-.starter-sub {
-  margin: 8px 0 0;
-  color: var(--arc-text-secondary);
-  font-size: 13.5px;
-  line-height: 1.5;
-}
-.mode-switch {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--assistant-subtle);
-  box-shadow: none;
-}
-.mode-switch button {
-  border: none;
-  background: transparent;
-  color: var(--arc-text-secondary);
-  border-radius: 7px;
-  padding: 7px 9px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.mode-switch button.active {
-  background: var(--assistant-surface);
-  color: var(--arc-text-primary);
-  font-weight: 500;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
 }
 .asset-strip {
   display: flex;

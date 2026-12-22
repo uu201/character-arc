@@ -17,6 +17,7 @@ import {
   normalizeTurnAttachments,
   type AssistantEventPush,
   type AssistantSession,
+  type AssistantTurn,
   type StageAcceptRequest,
   type StageBindTargetRequest,
   type StageCommitRequest,
@@ -51,6 +52,9 @@ export type ResolveTurnExecutionPlan = (params: {
   session: AssistantSession
   surface: SurfaceDefinition
   request: TurnSendRequest
+  signal: AbortSignal
+  recentTurns: Pick<AssistantTurn, 'userMessage' | 'assistantMessage' | 'status'>[]
+  resumeGoal?: string
 }) => Promise<{
   systemPrompt: string
   /**
@@ -394,7 +398,10 @@ function registerTurnHandlers(): void {
         const plan = await resolvePlan({
           session,
           surface: normalizedPayload.surface,
-          request: normalizedPayload
+          request: normalizedPayload,
+          signal: controller.signal,
+          recentTurns: cm.listTurns(session.id, 3),
+          resumeGoal: resumeTask?.goal ?? userInput?.request.goal
         })
         const requiredSkillId = userInput?.request.skillId
         if (requiredSkillId && !plan.skillPlan.items.some((item) => item.id === requiredSkillId)) {

@@ -20,7 +20,8 @@ const { AgentLoopCore } = await import('./agent-loop-core.ts')
 import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger.ts'
 const { createRuntimePlan } = await import('./planner.ts')
 const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
-const { resolveBatchGoals, missingBatchPlan } = await import('./batch-goals.ts')
+const { resolveBatchGoals, resolveRoutedBatchGoals, missingBatchPlan } = await import('./batch-goals.ts')
+const { routeAssistantIntent, selectRoutedTools } = await import('./intent-routing.ts')
 const { makeRecentMessagesProvider } = await import('./providers/recent-messages.ts')
 const { StagedChangesStore } = await import('./staged-changes-store.ts')
 const { makeStageChapterEditToolCore } = await import('./tools/stage-chapter-edit-core.ts')
@@ -1033,6 +1034,125 @@ test('编辑范围区分章号简写和明确的章节数量', () => {
   assert.match(missingBatchPlan(wholeBook, { steps: [{ kind: 'chapter', entityId: 'c479' }] }), /清单缺少 478 个目标/)
 })
 
+test('点评请求不把背景里的编辑动词或点评篇数识别成批量修改', () => {
+  for (const message of [
+    '我调整了外传的叙事重点。请分别点评第一章和第二章，写5000字以上。',
+    '请分别点评第一章和第二章的人物调整。',
+    '可以生成两篇外传点评吗？',
+    '请分别给第一章和第二章补充点评。'
+  ]) assert.equal(resolveBatchGoals(message).writing, undefined, message)
+
+  for (const message of [
+    '请先点评这两个外传，再调整两个外传章节的结局。',
+    '分别补充这两个外传的场景设定。',
+    '润色第一章，修改第二章。',
+    '第一章和第二章，都润色一下。',
+    '修改第一章，第二章。'
+  ]) assert.equal(resolveBatchGoals(message).writing?.minimum, 2, message)
+})
+
+test('用本轮和近期对话判断意图，界面默认录入不覆盖只读点评', async () => {
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  const request = { surface, userMessage: '也谈谈另外两篇的看法，详细一些。', intentHint: 'global-assistant-v2:ingest' }
+  const routing = await routeAssistantIntent({
+    request, signal,
+    recentTurns: [{ userMessage: '先把主线外传点评一下。', assistantMessage: '主线点评', status: 'done' }],
+    generate: async ({ user }) => {
+      const input = JSON.parse(user)
+      assert.equal(input.modeHint, 'global-assistant-v2:ingest')
+      assert.equal(input.recentTurns[0].user, '先把主线外传点评一下。')
+      return JSON.stringify({ intent: 'chat', access: 'read', skillStage: 'draft', readAll: [], writeBatch: null })
+    }
+  })
+  assert.equal(routing.skillStage, 'draft')
+  const selection = selectRoutedTools(routing.access)
+  assert.equal(selection('read_chapter'), true)
+  assert.equal(selection('stage_chapter_edit'), false)
+  assert.equal(selection('knowledge_save_document'), false)
+  assert.equal(selection('skill_run_script'), false)
+  assert.equal(createRuntimePlan({ surface, request, routing: { ...routing, requiresBatching: false }, writable: false }).intent, 'chat')
+  assert.equal(resolveRoutedBatchGoals(routing).writing, undefined)
+})
+
+test('自然语言审计使用审计提示，只有要求归档时才开放直接归档', async () => {
+  const { buildAssistantSystemPrompt } = await import('./system-prompt.ts')
+  const { canArchiveAudit } = await import('./tool-selection.ts')
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  for (const archiveAudit of [false, true]) {
+    const userMessage = archiveAudit ? '审计项目一致性，并把审计报告归档到知识库。' : '请审计项目一致性。'
+    const access = archiveAudit ? 'project-write' : 'read'
+    const route = await routeAssistantIntent({
+      request: { surface, userMessage }, signal, recentTurns: [],
+      generate: async () => JSON.stringify({ intent: 'audit', access, archiveAudit, skillStage: null, readAll: [], writeBatch: null })
+    })
+    const hasTool = selectRoutedTools(route.access, canArchiveAudit(surface.id, route.intent === 'audit' && route.archiveAudit))
+    const prompt = buildAssistantSystemPrompt({ surface, intent: route.intent, hasTool, contextBlock: '', writable: archiveAudit })
+    assert.match(prompt, /审计设定、人物行为/)
+    assert.equal(hasTool('knowledge_save_document'), archiveAudit)
+    assert.equal(prompt.includes('用 knowledge_save_document 归档'), archiveAudit)
+  }
+  assert.equal(selectRoutedTools('project-write')('knowledge_save_document'), false)
+})
+
+test('意图解析失败降为只读，用户取消直接中断解析', async () => {
+  const controller = new AbortController()
+  const { surface } = makeOptions(controller.signal)
+  const params = { request: { surface, userMessage: '修改第一章。' }, recentTurns: [], signal: controller.signal }
+  const fallback = await routeAssistantIntent({ ...params, generate: async () => '{"access":"unknown"}' })
+  assert.equal(fallback.access, 'read')
+  await assert.rejects(routeAssistantIntent({ ...params, generate: async () => {
+    controller.abort()
+    return '{}'
+  } }), { name: 'AbortError' })
+})
+
+test('模型选择批量写入后仍按项目真实目标核验，章节权限不扩展到实体', () => {
+  const route = { intent: 'edit', access: 'chapter-write', skillStage: 'draft', readAll: [],
+    writeBatch: { minimum: null, all: ['chapter'], kind: 'chapter' } }
+  const workspace = { chapters: [{ id: 'c1', title: '第一章' }, { id: 'c2', title: '第二章' }] }
+  const { writing } = resolveRoutedBatchGoals(route, workspace)
+  assert.equal(writing.minimum, 2)
+  assert.deepEqual(writing.targets.map((target) => target.id), ['c1', 'c2'])
+  assert.match(missingBatchPlan(writing, { steps: [] }), /清单缺少 2 个目标/)
+  assert.equal(selectRoutedTools(route.access)('stage_chapter_edit'), true)
+  assert.equal(selectRoutedTools(route.access)('stage_character'), false)
+  assert.equal(resolveRoutedBatchGoals({ ...route, access: 'read' }, workspace).writing, undefined)
+})
+
+test('模型判断为单项写入时不再从请求字面重新开启批量校验', async () => {
+  const { loop, staged } = makeLoop(async ({ tools, ctx }) => {
+    const result = await tools.find((tool) => tool.definition.name === 'stage_worldview').handler({ title: '设定0' }, ctx)
+    assert.match(result.content, /change_id=/)
+    return { finalText: '已暂存该项变更。', toolCalls: [], iterations: 1 }
+  })
+  const options = withBatchTool(makeOptions(new AbortController().signal), staged)
+  options.turnInput.userMessage = '改完这条规则，背景参考是“新增三条世界观规则”。'
+  options.batchGoals = {}
+  const result = await loop.run(options)
+  assert.equal(result.status, 'done')
+  assert.equal(staged.list().length, 1)
+})
+
+test('长篇点评流式显示后原样结束，不触发批量补跑', async () => {
+  const review = '学生之间的恩怨推动了外传的剧情。'.repeat(500)
+  let runs = 0
+  const { loop, staged, conversation } = makeLoop(async ({ handlers }) => {
+    runs++
+    handlers.onTextDelta(review)
+    return { finalText: review, toolCalls: [], iterations: 1 }
+  })
+  const options = withBatchTool(makeOptions(new AbortController().signal), staged)
+  options.turnInput.userMessage = '我调整了外传的叙事重点。请分别点评第一章和第二章，写5000字以上。'
+
+  const result = await loop.run(options)
+
+  assert.equal(runs, 1)
+  assert.equal(result.finalText, review)
+  assert.equal(conversation.persistedEvents.at(-1).content, review)
+})
+
 test('模型根据上下文决定是否澄清章号，发出问题后暂停暂存和自动补齐', async () => {
   const confirmedScope = '用户此前确认只润色第3章。'
   let stageCalls = 0
@@ -1130,20 +1250,72 @@ test('通读耗尽轮数时用实际覆盖替换错误的完成声明', async ()
 })
 
 test('显式批量写入漏建清单或只登记一项时拦截暂存并校正结果', async () => {
+  const draft = '建议把规则的生效范围限定在雨城。'
   const { loop, staged } = makeLoop(async (params) => {
     const stage = params.tools.find((tool) => tool.definition.name === 'stage_worldview')
     const plan = params.tools.find((tool) => tool.definition.name === 'task_plan')
     assert.match((await stage.handler({ title: '设定0' }, params.ctx)).content, /当前登记 0 个/)
     await plan.handler({ steps: taskSteps(1) }, params.ctx)
     assert.match((await stage.handler({ title: '设定0' }, params.ctx)).content, /当前登记 1 个/)
+    params.handlers.onTextDelta(draft + '\n\n已暂存全部变更。')
     return { finalText: '已暂存全部变更。', toolCalls: [], iterations: 8 }
   })
   const options = withBatchTool(makeOptions(new AbortController().signal), staged)
   options.turnInput.userMessage = '新增三条世界观规则'
   const result = await loop.run(options)
   assert.equal(staged.list().length, 0)
+  assert.ok(result.finalText.startsWith(draft + '\n\n'))
   assert.match(result.finalText, /目标清单尚未核验通过.*至少 3 个.*实际暂存 0 项/)
   assert.doesNotMatch(result.finalText, /已暂存全部变更/)
+})
+
+test('批量补跑后仍未通过核验时，保留首轮正文和实际结果', async () => {
+  const draft = '第一条规则可以约束诅咒的生效条件。'.repeat(500)
+  const recovery = '还需要明确诅咒的解除条件。'
+  let runs = 0
+  const { loop, staged, conversation } = makeLoop(async ({ handlers }) => {
+    const finalText = ++runs === 1 ? draft + '\n\n已全部修改。已暂存全部变更。' : recovery
+    handlers.onTextDelta(finalText)
+    return { finalText, toolCalls: [], iterations: 1 }
+  })
+  const options = withBatchTool(makeOptions(new AbortController().signal), staged)
+  options.turnInput.userMessage = '新增三条世界观规则'
+
+  const result = await loop.run(options)
+
+  assert.equal(runs, 2)
+  assert.equal(result.status, 'done')
+  assert.ok(result.finalText.startsWith([draft, recovery, ''].join('\n\n')))
+  assert.match(result.finalText, /目标清单尚未核验通过.*实际暂存 0 项/)
+  assert.doesNotMatch(result.finalText, /已全部修改|已暂存全部变更/)
+  assert.equal(conversation.persistedEvents.at(-1).content, result.finalText)
+  assert.equal(conversation.statusUpdates.at(-1).finalText, result.finalText)
+})
+
+test('停止批量清单补跑时保留首轮正文', async () => {
+  const controller = new AbortController()
+  const draft = '这组规则适合围绕学生之间的矛盾展开。'.repeat(500)
+  let runs = 0
+  const { loop, staged, conversation } = makeLoop(async ({ handlers, requestPhase }) => {
+    if (++runs === 2) {
+      assert.equal(requestPhase, 'staging-recovery')
+      controller.abort()
+      throw new Error('aborted')
+    }
+    handlers.onTextDelta(draft)
+    return { finalText: draft, toolCalls: [], iterations: 1 }
+  })
+  const options = withBatchTool(makeOptions(controller.signal), staged)
+  options.turnInput.userMessage = '新增三条世界观规则'
+
+  const result = await loop.run(options)
+
+  assert.equal(runs, 2)
+  assert.equal(result.status, 'canceled')
+  assert.ok(result.finalText.startsWith(draft))
+  assert.equal(conversation.persistedEvents.at(-1).kind, 'canceled')
+  assert.equal(conversation.persistedEvents.at(-1).content, result.finalText)
+  assert.equal(conversation.statusUpdates.at(-1).finalText, result.finalText)
 })
 
 test('模型没有最终可见文本时将 turn 标记为 error', async () => {
