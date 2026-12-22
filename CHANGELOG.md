@@ -4,6 +4,34 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.24.2] - 2026-12-22
+
+### 创作助手
+
+- **直接告诉助手你想做什么。** 全局助手取消了「录入、修正、审计」切换。说「点评这两章」时，助手会按需读章节并给出点评。明确要求修改时，助手会先生成提案，等你审阅后再写回项目。首页的快捷示例可以先填入输入框，再按需要编辑。
+- **后续检查失败，前面的回复还能继续读。** 批量修改没做完时，助手会说明实际准备了哪些修改。后续检查没通过，或你手动停止补跑，已经显示的正文也会保留下来。
+- **技能菜单更容易看懂。** 输入框旁会显示当前是自动匹配、已选几项，还是已关闭。指定技能的列表可滚动，也可以用方向键选择用法、按 Esc 关闭菜单。
+
+### 章节工作室
+
+- **章节目录可以收起来。** 点击左侧目录右上角的「收起」可以给编辑区腾出空间。需要时，从编辑区顶部重新展开目录。窄窗口下也可以按 Esc 关闭目录。
+- **小窗口也能直接返回工作台。** 「返回工作台」移到了编辑区顶部，带有文字说明。窗口变窄时，编辑工具会换到下一行，让返回按钮保持可见。
+
+### 下载说明
+
+版本发布后，打开 [v1.24.2 发布页][1.24.2]，展开「Assets（下载文件）」，按操作系统和处理器选择安装包。
+
+- **Windows Intel／AMD 电脑**下载 `CharacterArc-1.24.2-x64-setup.exe`，双击运行安装程序。
+- **Windows ARM 电脑**下载 `CharacterArc-1.24.2-arm64-setup.exe`，双击运行安装程序。
+- **Mac（Apple M 系列芯片）**下载 `CharacterArc-1.24.2-mac-arm64.dmg`，也可选同架构的 `.zip`。
+- **Mac（Intel 芯片）**下载 `CharacterArc-1.24.2-mac-x64.dmg`，也可选同架构的 `.zip`。
+- **Linux Intel／AMD 电脑**下载 `CharacterArc-1.24.2-linux-x86_64.AppImage`。Debian、Ubuntu 也可选 `CharacterArc-1.24.2-linux-amd64.deb`。
+- **Linux ARM 设备**下载 `CharacterArc-1.24.2-linux-arm64.AppImage`。Debian、Ubuntu 也可选 `CharacterArc-1.24.2-linux-arm64.deb`。
+
+Mac 打开 `.dmg` 后，把弧光拖到「应用程序」文件夹即可。Linux 使用 `.AppImage` 时，先给文件执行权限，再打开。
+
+[1.24.2]: https://github.com/uu201/character-arc/releases/tag/v1.24.2
+
 ## [1.24.1] - 2026-12-22
 
 ### 创作助手
