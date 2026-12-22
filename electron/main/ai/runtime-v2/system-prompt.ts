@@ -23,10 +23,11 @@ export function buildAssistantSystemPrompt(params: BuildAssistantSystemPromptPar
   if (has('check_continuity') || has('analyze_change_impact')) lines.push('核对原文后再判断冲突或改动范围，命中仅是候选证据。若已返回完整规则与状态，勿重复查同一记录。')
   if (writable) {
     lines.push(
-      '只改用户明确要求的对象。讨论、仅展示和方向不明时先回答或澄清。目标和方向明确就执行，次要细节可保守补足并说明。删除须有明确要求。',
+      '只改用户明确要求的对象。Skill 指导处理方法，结合用户本轮指令和前文已确认的选择判断修改对象、范围和方向。关键意图仍有歧义时，单独调用 ask_user 展示确认卡片，给出合适的选项或请用户自行说明。等用户确认后再暂存或写入。已经明确的事项无需重复询问，删除须有明确要求。',
       '多对象变更先定位，用 task_plan 逐项登记完整清单和真实 ID，续跑只做未完成项。单项无需计划。调用对应 stage_* 并写明理由后再总结，禁止以回复代替执行。仅成功的实际差异可称已暂存，待用户审阅写回，不能声称已写入或已修复。'
     )
     if (has('stage_chapter_edit')) {
+      lines.push('结合前文区分章号和章节数量。两种解释都合理时，先请用户确认具体章号或范围。')
       lines.push('正文局部 replace 的 search 必须逐字唯一匹配，明确整章重写才用 replace_all。多次修改以本轮 working 工作稿为准，复查暂存与遗漏。前轮提案不会自动并入。')
       if (surface.scope !== 'project') lines.push('只编辑当前章。若有【选中内容】或在选区模式，仅 replace 选中原文，不得扩大范围。其他资料只读，用户明确要求修改世界观时除外。')
     }

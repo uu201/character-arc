@@ -393,7 +393,7 @@ export interface TurnSendRequest {
   resumeOfTurnId?: string
   /** 当前对话/本轮覆盖后的 Skill 使用策略。缺省时采用项目默认值。 */
   skillPolicy?: SkillUsePolicy
-  /** 回答技能流程中的问题，后端验证所属会话并从原步骤继续。 */
+  /** 回答选择卡片里的问题，后端验证所属会话并从原步骤继续。 */
   userInputResponse?: SkillUserInputResponse
 }
 
@@ -405,7 +405,8 @@ export interface SkillUserInputQuestion {
 
 export interface SkillUserInputRequest {
   id: string
-  skillId: string
+  /** 普通任务的澄清问题不绑定技能。 */
+  skillId?: string
   step: string
   goal: string
   questions: SkillUserInputQuestion[]

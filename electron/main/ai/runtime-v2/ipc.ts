@@ -371,7 +371,8 @@ function registerTurnHandlers(): void {
           ? resolveSkillUserInput(cm, session.id, normalizedPayload.userInputResponse)
           : undefined
         if (userInput) {
-          normalizedPayload.skillPolicy = userInput.skillPolicy
+          if (userInput.skillPolicy) normalizedPayload.skillPolicy = userInput.skillPolicy
+          normalizedPayload.userMessage = Object.values(userInput.answers).join('\n\n')
           normalizedPayload.resumeOfTurnId = normalizedPayload.userInputResponse!.turnId
         }
         if (!normalizedPayload.resumeOfTurnId && /^(继续|继续处理|继续原任务|继续未完成的任务|接着处理)[。！!\s]*$/.test(normalizedPayload.userMessage.trim())) {
@@ -383,8 +384,9 @@ function registerTurnHandlers(): void {
         const resumeTask = normalizedPayload.resumeOfTurnId
           ? resolveTaskResume(cm, session.id, normalizedPayload.resumeOfTurnId)
           : undefined
-        if (resumeTask && !normalizedPayload.attachments?.some((item) => item.kind === 'image' || item.kind === 'document')) {
-          const originalFiles = cm.getTurn(resumeTask.turnIds[0])?.attachments ?? []
+        const originalTurnId = resumeTask?.turnIds[0] ?? normalizedPayload.userInputResponse?.turnId
+        if (originalTurnId && !normalizedPayload.attachments?.some((item) => item.kind === 'image' || item.kind === 'document')) {
+          const originalFiles = cm.getTurn(originalTurnId)?.attachments ?? []
           normalizedPayload.attachments = normalizeTurnAttachments([...(normalizedPayload.attachments ?? []), ...originalFiles])
         }
 
@@ -394,7 +396,8 @@ function registerTurnHandlers(): void {
           surface: normalizedPayload.surface,
           request: normalizedPayload
         })
-        if (userInput && !plan.skillPlan.items.some((item) => item.id === userInput.request.skillId)) {
+        const requiredSkillId = userInput?.request.skillId
+        if (requiredSkillId && !plan.skillPlan.items.some((item) => item.id === requiredSkillId)) {
           throw new Error('原技能已停用或不可用，请重新启用后再继续该流程。')
         }
 

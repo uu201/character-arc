@@ -42,9 +42,17 @@ export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceS
     ? cardCollections.filter(({ words }) => new RegExp(words).test(readClause)) : []
 
   const action = /新增|创建|生成|录入|补充|补上|补齐|统一|调整|修改|更新|润色|改写|重写|替换|删除|移除/
-  const countMatch = goal.match(new RegExp('(?:' + action.source + ')(?:一下|为我)?(\\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])[张条个篇位章]([^。！？，；]*)'))
-  const explicitCount = countMatch ? countFromText(countMatch[1]) : 0
-  const countedKind = countMatch ? COLLECTIONS.find(({ words }) => new RegExp('^(?:' + words + ')').test(countMatch[2]))?.kind : undefined
+  const countMatches = goal.matchAll(new RegExp(
+    '(批量)?(' + action.source + ')(?:一下|为我)?(共计|总共|共|最近|前|后)?' +
+    '(\\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])([张条个篇位章])', 'g'
+  ))
+  // 「479章」也可用于定位章节。编辑已有章节时，只有带数量提示才按阿拉伯数字计数。
+  const countMatch = Array.from(countMatches).find(([, batch, verb, prefix, count, unit]) =>
+    unit !== '章' || batch || prefix || !/^\d+$/.test(count) || /^(?:新增|创建|生成|录入)$/.test(verb)
+  )
+  const explicitCount = countMatch ? countFromText(countMatch[4]) : 0
+  const countedObject = countMatch ? goal.slice(countMatch.index + countMatch[0].length) : ''
+  const countedKind = countMatch ? COLLECTIONS.find(({ words }) => new RegExp('^(?:' + words + ')').test(countedObject))?.kind : undefined
   const writes = action.test(goal) && !/只(?:给|要|讨论)|仅(?:讨论|给出建议)|不要(?:修改|暂存|写入)|(?:修改|调整|改写)建议/.test(goal)
   const wholeCollections = writes && !/新增|创建|生成|录入/.test(goal) && !/根据|参照|参考|按.*(?:分析|检查)/.test(goal)
     ? COLLECTIONS.filter(({ words }) => all(words)) : []

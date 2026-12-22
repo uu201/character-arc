@@ -42,7 +42,7 @@ import type { StagedChangesStore } from './staged-changes-store'
 import type { ChapterDraftOutcome, ChapterDraftTarget } from './tools/chapter-edit-draft'
 import { formatUnknownError } from '../error-message'
 import { claimsStagedChanges, STAGING_RECOVERY_INSTRUCTION } from './staging-outcome'
-import { createSkillInteractionTools } from './skill-interaction'
+import { createClarificationTool, createSkillInteractionTools } from './skill-interaction'
 import { filterToolsBySurface } from './permission'
 import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
 import { BatchReadCoverage, missingBatchPlan, resolveBatchGoals, type BatchGoals } from './batch-goals'
@@ -331,8 +331,9 @@ export class AgentLoopCore {
       unchangedChapters = outcome.unchanged
       for (const proposal of outcome.proposals) this.staged.add(proposal)
     }
+    const goal = options.turnInput.workflowGoal ?? options.turnInput.userMessage
     const task = new TaskCheckpoint(
-      options.resumeTask?.goal ?? options.turnInput.userMessage,
+      options.resumeTask?.goal ?? goal,
       taskChanges,
       (checkpoint) => this.dispatch(sessionId, turnId, { kind: 'task_checkpoint', seq: 0, checkpoint }),
       taskTurnIds,
@@ -344,19 +345,25 @@ export class AgentLoopCore {
       : undefined
     const readCoverage = options.batchGoals?.reading ? new BatchReadCoverage(options.batchGoals.reading) : undefined
     let pendingQuestion: SkillUserInputRequest | undefined
+    const pendingReply = (prefix: string) => pendingQuestion &&
+      (prefix + '流程已暂停，请在「' + pendingQuestion.step + '」中确认，提交后将继续执行。')
     const skillItems = new Map((options.skillPlan?.items ?? []).map((item) => [item.id, { ...item }]))
     const workflowSteps = new Map((options.turnInput.workflowSteps ?? []).map((step) => [`${step.skillId}:${step.id}`, step]))
+    const onQuestion = (request: SkillUserInputRequest) => {
+      pendingQuestion = { ...request, decisions: options.turnInput.workflowDecisions ?? [], steps: [...workflowSteps.values()] }
+      this.dispatch(sessionId, turnId, { kind: 'user_input_requested', seq: 0, request: pendingQuestion })
+    }
+    const clarificationTools = taskTools.length
+      ? [createClarificationTool({ goal, onQuestion })]
+      : []
     const interactionTools = availableTools.some((tool) => tool.definition.name === 'skill_load')
       ? createSkillInteractionTools({
-          goal: options.turnInput.workflowGoal ?? options.turnInput.userMessage,
+          goal,
           isSkillAllowed: (id) => {
             const state = skillItems.get(id)?.state
             return options.skillPlan?.mode !== 'off' && (state === 'injected' || state === 'loaded')
           },
-          onQuestion: (request) => {
-            pendingQuestion = { ...request, decisions: options.turnInput.workflowDecisions ?? [], steps: [...workflowSteps.values()] }
-            this.dispatch(sessionId, turnId, { kind: 'user_input_requested', seq: 0, request: pendingQuestion })
-          },
+          onQuestion,
           onStep: (step) => {
             workflowSteps.set(`${step.skillId}:${step.id}`, step)
             this.dispatch(sessionId, turnId, { kind: 'skill_workflow', seq: 0, step })
@@ -364,7 +371,7 @@ export class AgentLoopCore {
         })
       : []
     const allowedInteractions = filterToolsBySurface(interactionTools, options.surface)
-    const tools = [...availableTools, ...allowedInteractions, ...taskTools].map((tool): Tool => ({
+    const tools = [...availableTools, ...allowedInteractions, ...taskTools, ...clarificationTools].map((tool): Tool => ({
       ...tool,
       handler: async (args, ctx) => {
         ctx.signal.throwIfAborted()
@@ -422,9 +429,8 @@ export class AgentLoopCore {
       }
       let result = await this.runAgentImpl(params)
       if (options.signal.aborted) throw new Error('aborted')
-      finalText = pendingQuestion
-        ? [stream.getText().trim(), `流程已暂停，请完成「${pendingQuestion.step}」中的选择，提交后将继续执行。`].filter(Boolean).join('\n\n')
-        : result.finalText
+      const streamedReply = stream.getText().trim()
+      finalText = pendingReply(streamedReply ? streamedReply + '\n\n' : '') ?? result.finalText
       usage = result.usage
       agentIterations = result.iterations
       if (toolCalls.length === 0 && result.toolCalls.length > 0) {
@@ -464,10 +470,9 @@ export class AgentLoopCore {
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
         if (options.signal.aborted) throw new Error('aborted')
-        const recoveryQuestion = pendingQuestion as SkillUserInputRequest | undefined
-        finalText = (hasUnread || planGap ? '' : finalText + notice) + (recoveryQuestion
-          ? `流程已暂停，请完成「${recoveryQuestion.step}」中的选择，提交后将继续执行。`
-          : recovery.finalText)
+        const recoveryPrefix = hasUnread || planGap ? '' : finalText + notice
+        const recoveryQuestion = pendingReply(recoveryPrefix)
+        finalText = recoveryQuestion ?? recoveryPrefix + recovery.finalText
         agentIterations += recovery.iterations
         if (toolCalls.length === traceCount) toolCalls.push(...recovery.toolCalls)
         if (recovery.usage) {

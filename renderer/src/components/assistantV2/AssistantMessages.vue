@@ -297,6 +297,7 @@ function describeToolAction(t: AssistantToolCallView): string {
     case 'skill_list': return '查看可用技能'
     case 'skill_load': return `加载技能 ${short(a.skill_id)}`
     case 'skill_workflow': return `更新技能进度 · ${short(a.title ?? a.skill_id)}`
+    case 'ask_user': return '请作者确认'
     case 'skill_ask_user': return `等待选择 · ${short(a.step ?? a.skill_id)}`
     case 'skill_read_reference': return `读取技能参考资料 · ${short(a.file)}`
     case 'skill_glob': return '浏览写作技能文件'
@@ -487,15 +488,17 @@ const editingIndex = computed(() =>
     : -1
 )
 
-function impactAt(index: number): { laterTurns: number; staged: number; committed: number } {
-  const turnIds = new Set(props.messages.slice(index).map((message) => message.turnId))
+const editImpact = computed(() => {
+  const turns = editingIndex.value < 0 ? [] : props.messages.slice(editingIndex.value)
+  const turnIds = new Set(turns.map((message) => message.turnId))
   const changes = props.stagedChanges.filter((change) => turnIds.has(change.turnId))
   return {
-    laterTurns: Math.max(0, props.messages.length - index - 1),
+    laterTurns: Math.max(0, turns.length - 1),
     staged: changes.filter((change) => change.status !== 'committed').length,
     committed: changes.filter((change) => change.status === 'committed').length
   }
-}
+})
+const hasEditImpact = computed(() => editImpact.value.laterTurns > 0 || editImpact.value.staged > 0 || editImpact.value.committed > 0)
 
 async function copyUserMessage(message: AssistantMessageView): Promise<void> {
   try {
@@ -598,48 +601,47 @@ const hasContent = computed(() => props.messages.length > 0)
     >
       <div v-if="props.editingTurnId === msg.turnId" class="turn-editor">
         <header class="turn-editor-head">
-          <GitFork :size="14" />
-          <span>从这里重新分叉</span>
-          <em>第 {{ index + 1 }} 轮及之后重写</em>
+          <span class="turn-editor-title"><GitFork :size="14" aria-hidden="true" />编辑消息</span>
+          <span class="turn-editor-scope">从第 {{ index + 1 }} 轮重写</span>
         </header>
         <textarea
           ref="editTextareaRef"
           :value="props.editingDraft"
-          rows="3"
+          rows="1"
+          aria-label="编辑要重新发送的消息"
           @input="handleEditInput"
           @keydown="handleEditKeydown"
         />
-        <div class="edit-impact">
-          <div class="edit-impact-head">
-            <TriangleAlert :size="14" />
-            <span>重新发送会</span>
-          </div>
+        <div v-if="hasEditImpact" class="edit-impact edit-impact-warning">
+          <TriangleAlert :size="14" aria-hidden="true" />
           <ul>
-            <li v-if="impactAt(index).laterTurns > 0">
-              丢弃这一轮之后的 <strong>{{ impactAt(index).laterTurns }}</strong> 轮对话
+            <li v-if="editImpact.laterTurns > 0">
+              重新发送将丢弃后续 <strong>{{ editImpact.laterTurns }}</strong> 轮对话
             </li>
-            <li v-if="impactAt(index).staged > 0">
-              连带丢弃 <strong>{{ impactAt(index).staged }}</strong> 项暂存变更
+            <li v-if="editImpact.staged > 0">
+              将丢弃 <strong>{{ editImpact.staged }}</strong> 项暂存变更
             </li>
-            <li v-if="impactAt(index).committed > 0" class="hard-warning">
-              <strong>{{ impactAt(index).committed }}</strong> 项已写回项目的改动不会回滚
-            </li>
-            <li v-if="impactAt(index).laterTurns === 0 && impactAt(index).staged === 0 && impactAt(index).committed === 0">
-              替换这一轮提问与回答
+            <li v-if="editImpact.committed > 0" class="hard-warning">
+              保留 <strong>{{ editImpact.committed }}</strong> 项已写回项目的改动
             </li>
           </ul>
         </div>
+        <p v-else class="edit-impact">重新发送会替换本轮提问与回答。</p>
         <footer class="turn-editor-foot">
-          <span>Enter 重发 · Shift+Enter 换行 · Esc 取消</span>
-          <button type="button" class="edit-cancel" :disabled="props.isMutating" @click="emit('edit-cancel')">取消</button>
-          <button
-            type="button"
-            class="edit-resend"
-            :disabled="!props.editingDraft.trim() || props.isMutating"
-            @click="emit('resend')"
-          >
-            {{ props.isMutating ? '处理中' : '重新发送' }}
-          </button>
+          <div class="edit-shortcuts" aria-hidden="true">
+            <span><kbd>Enter</kbd>重发</span><span><kbd>Shift+Enter</kbd>换行</span><span><kbd>Esc</kbd>取消</span>
+          </div>
+          <div class="edit-actions">
+            <button type="button" class="edit-cancel" :disabled="props.isMutating" @click="emit('edit-cancel')">取消</button>
+            <button
+              type="button"
+              class="edit-resend"
+              :disabled="!props.editingDraft.trim() || props.isMutating"
+              @click="emit('resend')"
+            >
+              {{ props.isMutating ? '处理中…' : '重新发送' }}
+            </button>
+          </div>
         </footer>
       </div>
 
@@ -827,9 +829,8 @@ const hasContent = computed(() => props.messages.length > 0)
         :answers="msg.userInput.answers" :disabled="isStreaming || msg.status !== 'done' || msg.turnId !== messages[messages.length - 1]?.turnId"
         @submit="(answers) => emit('answer-input', { turnId: msg.turnId, requestId: msg.userInput!.request.id, answers })" />
 
-      <div v-if="msg.status === 'canceled' || waitingForInput(msg)" class="assistant-state" role="status">
-        <Timer v-if="waitingForInput(msg)" :size="15" />
-        <CircleStop v-else :size="15" />
+      <div v-if="msg.status === 'canceled'" class="assistant-state" role="status">
+        <CircleStop :size="15" />
         {{ messageStatusText(msg) }}
       </div>
 
@@ -1075,114 +1076,97 @@ const hasContent = computed(() => props.messages.length > 0)
   color: var(--v2-danger);
 }
 .turn-editor {
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--arc-primary) 35%, var(--arc-border));
-  border-radius: 8px;
+  --editor-border: var(--assistant-border, var(--arc-border));
+  --editor-muted: var(--assistant-subtle, var(--arc-bg-weak));
+  box-sizing: border-box;
+  width: min(100%, 42rem);
+  align-self: flex-end;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--editor-border);
+  border-radius: 12px;
   background: var(--arc-bg-surface);
-  box-shadow: var(--arc-shadow-md);
-  animation: editor-in 0.22s ease-out;
-}
-@keyframes editor-in {
-  from { opacity: 0; transform: translateY(-4px); }
 }
 .turn-editor-head {
-  min-height: 36px;
   display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 12px;
+}
+.turn-editor-title {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--arc-border);
-  color: var(--arc-primary);
-  font-family: inherit;
-  font-size: 11px;
+  gap: 6px;
+  color: var(--arc-text-primary);
+  font-size: 13px;
+  font-weight: 650;
 }
-.turn-editor-head em {
-  margin-left: auto;
-  color: var(--arc-text-hint);
-  font-style: normal;
-}
+.turn-editor-scope { color: var(--arc-text-secondary); font-size: 11px; }
 .turn-editor textarea {
   display: block;
+  box-sizing: border-box;
   width: 100%;
-  min-height: 76px;
+  min-height: 40px;
   max-height: 240px;
   resize: none;
   border: 0;
-  outline: 0;
-  padding: 12px;
-  background: transparent;
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: var(--editor-muted);
   color: var(--arc-text-primary);
   font: inherit;
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.6;
+}
+.turn-editor textarea:focus-visible,
+.turn-editor-foot button:focus-visible {
+  outline: 2px solid var(--arc-text-secondary);
+  outline-offset: 1px;
 }
 .edit-impact {
-  padding: 9px 12px;
-  border-top: 1px solid var(--arc-border);
+  margin: 0;
+  color: var(--arc-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.edit-impact-warning {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px;
+  align-items: start;
+  padding: 7px 9px;
+  border-radius: 7px;
   background: var(--v2-warn-soft);
 }
-.edit-impact-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--v2-warn);
-  font-family: inherit;
-  font-size: 11px;
-}
-.edit-impact ul {
-  margin: 5px 0 0 18px;
-  padding: 0;
-}
-.edit-impact li {
-  color: var(--arc-text-secondary);
-  font-size: 12px;
-  line-height: 1.65;
-}
-.edit-impact strong {
-  color: var(--arc-text-primary);
-  font-weight: 600;
-}
+.edit-impact-warning > svg { margin-top: 2px; color: var(--v2-warn); }
+.edit-impact-warning ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.edit-impact strong { color: var(--arc-text-primary); font-weight: 650; }
 .edit-impact .hard-warning,
-.edit-impact .hard-warning strong {
-  color: var(--v2-danger);
-}
-.turn-editor-foot {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 10px 8px 12px;
-  border-top: 1px solid var(--arc-border);
-}
-.turn-editor-foot > span {
-  margin-right: auto;
-  color: var(--arc-text-hint);
-  font-family: inherit;
-  font-size: 10px;
-}
+.edit-impact .hard-warning strong { color: var(--v2-danger); }
+.turn-editor-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; }
+.edit-shortcuts { display: flex; flex-wrap: wrap; gap: 5px 9px; color: var(--arc-text-secondary); font-size: 10px; }
+.edit-shortcuts kbd { margin-right: 3px; font: inherit; font-weight: 600; }
+.edit-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; }
 .turn-editor-foot button {
-  min-height: 28px;
-  padding: 0 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
   border-radius: 7px;
-  cursor: pointer;
+  font: inherit;
   font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
-.turn-editor-foot button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.edit-cancel {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--arc-text-secondary);
-}
-.edit-cancel:hover {
-  background: var(--arc-bg-weak);
-}
+.turn-editor-foot button:disabled { opacity: .5; cursor: not-allowed; }
+.edit-cancel { background: transparent; color: var(--arc-text-secondary); }
+.edit-cancel:hover:enabled { background: var(--editor-muted); }
 .edit-resend {
-  border: 1px solid var(--arc-primary);
-  background: var(--arc-primary);
+  background: var(--assistant-action-bg, var(--arc-text-primary));
   color: var(--assistant-action-fg, var(--arc-bg-surface));
 }
+.edit-resend:hover:enabled { opacity: .86; }
 .user-content,
 .assistant-copy {
   color: var(--arc-text-primary);
@@ -1837,8 +1821,7 @@ const hasContent = computed(() => props.messages.length > 0)
   .document-thumbnail {
     height: 104px;
   }
-  .turn-editor-head em,
-  .turn-editor-foot > span {
+  .edit-shortcuts {
     display: none;
   }
 }

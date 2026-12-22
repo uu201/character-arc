@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import ts from 'typescript'
 import * as shared from '../../../shared/assistant-runtime.ts'
-import { createSkillInteractionTools, resolveSkillUserInput } from './skill-interaction.ts'
+import { createClarificationTool, createSkillInteractionTools, resolveSkillUserInput } from './skill-interaction.ts'
 
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('@shared/')) return nextResolve(new URL(`../../../shared/${specifier.slice(8)}.ts`, import.meta.url).href, context)
@@ -181,6 +181,39 @@ test('真实提交入口验证回答、恢复原技能上下文并将已答状�
   assert.equal(answered.turnId, turn.id)
   assert.equal(answered.event.responseTurnId, result.turnId)
   await assert.rejects(harness.send(payload), /已经提交/)
+})
+
+test('普通澄清卡片可提交选项并恢复原任务，规划只读取实际回答', async (t) => {
+  const { db, cm, session } = setup(t)
+  const attachments = shared.normalizeTurnAttachments([{
+    kind: 'image', ref: 'image:reference', label: '参考图.png', size: 3,
+    mimeType: 'image/png', dataUrl: 'data:image/png;base64,AQID'
+  }])
+  const turn = cm.createTurn({ sessionId: session.id, userMessage: '润色3章内容', attachments })
+  cm.appendEvent(turn.id, { kind: 'skill_plan', seq: 0, mode: 'off', items: [] })
+  const ask = createClarificationTool({ goal: turn.userMessage,
+    onQuestion: (request) => cm.appendEvent(turn.id, { kind: 'user_input_requested', seq: 0, request })
+  })
+  const question = '润色第3章，还是润色3个章节？'
+  await ask.handler({ step: '确认润色范围', question, options: ['第3章', '3个章节，下一步指定范围'] })
+  cm.updateTurnStatus(turn.id, 'done', '等待范围确认')
+  const request = getRequest(cm, turn.id)
+  assert.equal(request.skillId, undefined)
+  assert.equal(request.questions[0].options[0].label, '第3章')
+  const harness = ipcHarness(cm, db)
+  const payload = { sessionId: session.id, surface: { id: 'global-page', scope: 'project', maxSteps: 8, autoCommit: false },
+    userMessage: question + '\n第3章', userInputResponse: { turnId: turn.id, requestId: request.id, answers: { clarification: '第3章' } }
+  }
+  const result = await harness.send(payload)
+  assert.equal(result.status, 'done')
+  assert.equal(harness.captured.request.userMessage, '第3章')
+  assert.deepEqual(harness.captured.request.skillPolicy, { mode: 'off', skillIds: [] })
+  assert.deepEqual(harness.captured.loop.turnInput.attachments, attachments)
+  assert.equal(harness.captured.loop.turnInput.workflowGoal, '润色3章内容')
+  assert.match(harness.captured.loop.systemPrompt, /用户回答：第3章/)
+  const answered = harness.pushed.find(({ event }) => event.kind === 'user_input_answered')
+  assert.deepEqual(answered.event.answers, { clarification: '第3章' })
+  assert.equal(answered.event.responseTurnId, result.turnId)
 })
 
 test('连续点击同一请求也只允许一个会话任务进入规划', async (t) => {

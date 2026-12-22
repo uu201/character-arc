@@ -79,6 +79,7 @@ test('只读提示不列出写操作，编辑和选区保留暂存与范围约�
     hasTool:name=>name==='stage_chapter_edit',writable:true})
   assert.match(edit,/选中原文/)
   assert.match(edit,/暂存/)
+  assert.match(edit,/等用户确认后再暂存或写入/)
   assert.doesNotMatch(edit,/stage_outline|list_outline_volumes/)
 })
 
@@ -1012,6 +1013,76 @@ test('从项目索引核验全量目标，候选数相同的错误目标不能�
   assert.equal(missingBatchPlan(write, { steps: [...invalid.steps.slice(0, 1), { kind: 'character', entityId: 'lin' }] }), undefined)
   assert.equal(resolveBatchGoals('根据所有人设卡修改第一章', workspace).writing, undefined)
   assert.equal(resolveBatchGoals('润色第一章和第二章', workspace).writing.minimum, 2)
+})
+
+test('编辑范围区分章号简写和明确的章节数量', () => {
+  const chapters = Array.from({ length: 479 }, (_, index) => ({ id: 'c' + (index + 1), title: '第' + (index + 1) + '章' }))
+  const workspace = { chapters }
+  for (const message of ['用 skill 润色479章，去一下 AI 味', '润色第479章', '用 skill 给最后一章去个 AI 味']) {
+    assert.equal(resolveBatchGoals(message, workspace).writing, undefined, message)
+  }
+  for (const [message, count] of [
+    ['润色最近3章', 3], ['润色共479章', 479], ['润色479个章节', 479],
+    ['批量润色479章', 479], ['润色两章', 2], ['创建3章', 3], ['润色479章，再创建两张人设卡', 2]
+  ]) {
+    assert.equal(resolveBatchGoals(message, workspace).writing?.minimum, count, message)
+  }
+  const wholeBook = resolveBatchGoals('润色所有章节', workspace).writing
+  assert.equal(wholeBook.minimum, 479)
+  assert.equal(wholeBook.targets.length, 479)
+  assert.match(missingBatchPlan(wholeBook, { steps: [{ kind: 'chapter', entityId: 'c479' }] }), /清单缺少 478 个目标/)
+})
+
+test('模型根据上下文决定是否澄清章号，发出问题后暂停暂存和自动补齐', async () => {
+  const confirmedScope = '用户此前确认只润色第3章。'
+  let stageCalls = 0
+  let modelCalls = 0
+  const { loop, conversation, staged } = makeLoop(async (params) => {
+    modelCalls++
+    const stage = params.tools.find((tool) => tool.definition.name === 'stage_chapter_edit')
+    if (params.systemPrompt.includes(confirmedScope)) {
+      const result = await stage.handler({ chapter_id: 'c3' }, params.ctx)
+      assert.equal(result.isError, undefined)
+      return { finalText: '已按已确认的范围处理。', toolCalls: [], iterations: 1 }
+    }
+    assert.match(params.userPrompt, /润色3章内容/)
+    const ask = params.tools.find((tool) => tool.definition.name === 'ask_user')
+    const batch = params.userPrompt.includes('批量')
+    await ask.handler({
+      step: '确认润色范围',
+      question: batch ? '请告诉我想润色哪 3 个章节。' : '你想润色第 3 章，还是选出 3 章来润色？',
+      options: batch ? [] : ['第 3 章', '3 个章节，下一步指定范围']
+    }, params.ctx)
+    assert.equal(params.shouldStop(), true)
+    assert.equal((await stage.handler({ chapter_id: 'c3' }, params.ctx)).isError, true)
+    return { finalText: '', toolCalls: [], iterations: 1 }
+  })
+  const options = makeOptions(new AbortController().signal)
+  options.tools = [{ definition: { name: 'stage_chapter_edit' }, handler: async ({ chapter_id }) => {
+    assert.equal(chapter_id, 'c3')
+    stageCalls++
+    return { content: '暂存工具已执行' }
+  } }]
+  for (const userMessage of ['润色3章内容', '批量润色3章内容']) {
+    const clarification = await loop.run({ ...options, turnInput: { userMessage } })
+    assert.equal(clarification.status, 'done', userMessage)
+    assert.equal(clarification.waitingForUser, true, userMessage)
+    assert.equal(clarification.agentIterations, 1, userMessage)
+    assert.match(clarification.finalText, /流程已暂停.*确认润色范围/)
+    const card = conversation.persistedEvents.find((event) => event.turnId === clarification.turnId && event.kind === 'user_input_requested').request
+    assert.equal(card.goal, userMessage)
+    assert.equal(card.skillId, undefined)
+    assert.deepEqual(card.questions[0].options.map((option) => option.label), userMessage.includes('批量') ? [] : ['第 3 章', '3 个章节，下一步指定范围'])
+    assert.equal(conversation.persistedEvents.at(-1).content, clarification.finalText)
+    assert.equal(conversation.statusUpdates.at(-1).finalText, clarification.finalText)
+    assert.equal(staged.listPreviews({ turnId: clarification.turnId }).length, 0)
+  }
+  assert.equal(stageCalls, 0)
+  assert.equal(modelCalls, 2)
+  const confirmed = await loop.run({ ...options, systemPrompt: confirmedScope, turnInput: { userMessage: '润色3章内容' } })
+  assert.equal(confirmed.waitingForUser, false)
+  assert.equal(confirmed.agentIterations, 1)
+  assert.equal(stageCalls, 1)
 })
 
 test('批量通读按真实范围核验并在剩余轮数内补齐漏段', async () => {

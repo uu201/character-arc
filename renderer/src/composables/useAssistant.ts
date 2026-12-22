@@ -1130,7 +1130,7 @@ export function useAssistant(options: UseAssistantOptions) {
     if (isStreaming.value || isAnsweringUserInput) return
     const message = messages.value.find((item) => item.turnId === response.turnId)
     if (!message?.userInput || message.userInput.answers || message.userInput.request.id !== response.requestId) return
-    const lines = message.userInput.request.questions.map((question) => `${question.question}\n${response.answers[question.id] ?? ''}`)
+    const lines = message.userInput.request.questions.map((question) => response.answers[question.id] ?? '')
     isAnsweringUserInput = true
     try {
       await sendText(lines.join('\n\n'), { userInputResponse: response })

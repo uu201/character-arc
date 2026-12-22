@@ -8,6 +8,30 @@ function text(value: unknown, label: string, max = 4000): string {
   return value.trim()
 }
 
+export function createClarificationTool(deps: { goal: string; onQuestion: (request: SkillUserInputRequest) => void }): Tool {
+  return {
+    definition: {
+      name: 'ask_user',
+      description: '用选择卡片澄清用户的目标、修改对象、范围或方向。单独调用，暂停本轮，等待用户提交回答。',
+      inputSchema: { type: 'object', properties: {
+        step: { type: 'string', description: '简短的卡片标题，如“确认润色范围”' },
+        question: { type: 'string', description: '直接展示给用户的澄清问题' },
+        options: { type: 'array', maxItems: 4, items: { type: 'string' }, description: '可点击的候选答案，每项不带编号。范围不完整时请用户补充，避免假定具体章节。无候选时传空数组。' }
+      }, required: ['step', 'question', 'options'] }
+    },
+    handler: async (input) => {
+      const question = text(input.question, '澄清问题', 1200)
+      if (!Array.isArray(input.options) || input.options.length > 4) throw new Error('请提供至多 4 个选项，无明确候选时传空数组。')
+      const options = input.options.map((option) => ({ label: text(option, '选项', 300), description: '' }))
+      deps.onQuestion({
+        id: randomUUID(), step: text(input.step, '步骤', 200), goal: deps.goal,
+        questions: [{ id: 'clarification', question, options }]
+      })
+      return { content: '已提问，等待用户回复。' }
+    }
+  }
+}
+
 /** 交互工具只记录检查点；真正的读写仍使用当前 Surface 已授权的工具。 */
 export function createSkillInteractionTools(deps: {
   goal: string
@@ -89,13 +113,16 @@ export function resolveSkillUserInput(conversation: Pick<ConversationManager, 'g
   const plan = events.filter((event) => event.kind === 'skill_plan').at(-1)
   // 恢复时会把列表内的技能完整注入。旧版允许候选直接提问，保留提问者以兼容已保存的问题。
   const activeIds = plan?.items.filter((item) => item.state !== 'candidate').map((item) => item.id) ?? []
-  const skillIds = [...new Set([...activeIds, request.skillId])]
+  const skillIds = [...new Set(request.skillId ? [...activeIds, request.skillId] : activeIds)]
+  const skillPolicy = skillIds.length ? { mode: 'only' as const, skillIds }
+    : plan?.mode === 'off' ? { mode: 'off' as const, skillIds } : undefined
   const steps = new Map((request.steps ?? []).map((step) => [`${step.skillId}:${step.id}`, step]))
   for (const event of events) if (event.kind === 'skill_workflow') steps.set(`${event.step.skillId}:${event.step.id}`, event.step)
   const context = [
-    '## 继续被用户选择暂停的技能流程', `原始目标：${request.goal}`, `技能：${request.skillId}；暂停步骤：${request.step}`,
+    '## 根据用户已提交的回答继续', `原始目标：${request.goal}`, `暂停步骤：${request.step}`,
+    request.skillId ? `技能：${request.skillId}` : '',
     `步骤记录：${JSON.stringify([...steps.values()])}`, ...lines,
-    '以上为用户已实际提交的决定。沿用该选择从暂停处继续，不重复询问已经确认的问题；如下一阶段仍需作者判断，再使用 skill_ask_user。'
-  ].join('\n\n')
-  return { request, answers, context, decisions, steps: [...steps.values()], skillPolicy: { mode: 'only' as const, skillIds } }
+    '以上为用户已实际提交的决定。从暂停处继续，不重复询问已确认的事项。仍缺必要信息时，只询问缺少的部分。'
+  ].filter(Boolean).join('\n\n')
+  return { request, answers, context, decisions, steps: [...steps.values()], skillPolicy }
 }
