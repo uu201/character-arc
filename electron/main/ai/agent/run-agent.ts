@@ -11,7 +11,7 @@ import { isAiConnectionInterruptedError } from '../error-message'
 import { resolveSamplingOptions } from '../request-options'
 import { isCodexCliProvider } from '@shared/ai-provider-catalog'
 import { runCodexToolAgent } from './codex-tool-bridge'
-import { compactProjectToolResults, makeResultReferences } from './tool-result-context'
+import { compactProjectToolResults, makeResultReferences, stableStringify } from './tool-result-context'
 import { createModelRequestTrace } from './model-request-trace'
 
 export type RunAgentParams = {
@@ -91,18 +91,6 @@ export function hasRepeatedReasoningTail(reasoning: string): boolean {
     if (normalized.slice(-size) === normalized.slice(-size * 2, -size)) return true
   }
   return false
-}
-
-/**
- * 稳定序列化工具参数：键按字典序排序，让 `{a:1,b:2}` 与 `{b:2,a:1}` 得到同一指纹，
- * 用于识别「同工具 + 同参数」的重复调用。
- */
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(',')}}`
 }
 
 /** 合并两段 usage，逐字段相加（任一为 undefined 时取另一方）。 */

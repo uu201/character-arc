@@ -25,18 +25,39 @@ function collectionTargets(collection: typeof COLLECTIONS[number], workspace?: P
   }))
 }
 
+const READABLE_COLLECTIONS = [COLLECTIONS[0], COLLECTIONS[1]] as const
+
+/** Coverage checks should reflect the author's requested scope, not a model's guess. */
+export function resolveRequestedBatchReading(message: string): Array<ProjectReadRange['kind']> {
+  const clauses = message.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/g, '')
+    .split(/[。！？，；,.!?;\r\n]+/)
+    .map((clause) => clause.replace(/\s+/g, ''))
+  const read = /通读|读完|完整(?:读取|读)|逐[一张条个](?:读取|读|阅读)|(?:读|过)一遍/
+  const scope = /所有|全部|每一?[张条]|两类|都(?:读完|通读)|逐[一张条个]/
+  const cover = clauses.filter((clause) => read.test(clause) &&
+    (scope.test(clause) || /(?:通读|读完)(?:人设卡|人物卡|角色卡|世界观卡)(?:和|与|及|、|$)/.test(clause)) &&
+    !/(?:无需|不用|不必|不需要|不要求|不要|(?:^|请|先)别|是否需要|已经|有没有|能否先只)/.test(clause))
+  return READABLE_COLLECTIONS.filter(({ words }) => cover.some((clause) => new RegExp(words).test(clause)))
+    .map(({ kind }) => kind)
+}
+
+function resolveReadTargets(kinds: Array<ProjectReadRange['kind']>, workspace?: ProjectWorkspaceSnapshot): Target[] | undefined {
+  const targets = READABLE_COLLECTIONS.filter(({ kind }) => kinds.includes(kind))
+    .flatMap((collection) => collectionTargets(collection, workspace))
+  return targets.length ? targets : undefined
+}
+
 export function resolveRoutedBatchGoals(route: AssistantIntent, workspace?: ProjectWorkspaceSnapshot): BatchGoals {
   if (route.access === 'answer') return {}
-  const reading = COLLECTIONS.filter(({ kind }) => (kind === 'character' || kind === 'worldview') && route.readAll.includes(kind))
-    .flatMap((collection) => collectionTargets(collection, workspace))
+  const reading = resolveReadTargets(route.readAll, workspace)
   const batch = route.access === 'chapter-write' || route.access === 'project-write' ? route.writeBatch : null
-  if (!batch) return { reading: reading.length ? reading : undefined }
+  if (!batch) return { reading }
   const permitted = COLLECTIONS.filter(({ kind }) => route.access === 'project-write' || kind === 'chapter')
   const targets = permitted.filter(({ kind }) => batch.all.includes(kind)).flatMap((collection) => collectionTargets(collection, workspace))
   const kind = permitted.find(({ kind }) => kind === batch.kind)?.kind
   const minimum = Math.max(batch.minimum ?? (batch.all.length ? 0 : 2), targets.length)
   return {
-    reading: reading.length ? reading : undefined,
+    reading,
     writing: minimum >= 2 ? { minimum, targets, kind } : undefined
   }
 }
@@ -52,11 +73,6 @@ function countFromText(value: string): number {
 export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceSnapshot): BatchGoals {
   const goal = message.replace(/\s+/g, '')
   const targetsFor = (collection: typeof COLLECTIONS[number]) => collectionTargets(collection, workspace)
-  const readClause = goal.split(/[。！？，；]/).find((part) => /通读|读完|完整读取|逐[张条个]读|读一遍/.test(part))
-  const cardCollections = COLLECTIONS.slice(0, 2)
-  const readAllCards = readClause && /所有|全部|每[张条]|两类|都(?:读完|通读)|(?:通读|读完)(?:人设卡|人物卡|角色卡|世界观卡)(?:和|与|及|、|$)/.test(readClause)
-  const reading = readClause && readAllCards && workspace
-    ? cardCollections.filter(({ words }) => new RegExp(words).test(readClause)) : []
 
   const action = /新增|创建|生成|录入|补充|补上|补齐|统一|调整|修改|更新|润色|改写|重写|替换|删除|移除/
   // 数量和批量标记应属于写入指令，不能从点评、要求篇幅或讲述背景的分句借用。
@@ -94,7 +110,7 @@ export function resolveBatchGoals(message: string, workspace?: ProjectWorkspaceS
   const chapterRefs = new Set(writeGoal.match(new RegExp(chapterRef.source, 'g')))
   const batch = writes && (wholeCollections.length > 0 || explicitCount >= 2 || chapterRefs.size >= 2 || /批量|分别|逐[一条个张章]/.test(writeGoal))
   return {
-    reading: reading.length ? reading.flatMap(targetsFor) : undefined,
+    reading: resolveReadTargets(resolveRequestedBatchReading(message), workspace),
     writing: batch ? { targets, kind: countedKind, minimum: Math.max(explicitCount, chapterRefs.size, targets.length || 2) } : undefined
   }
 }
@@ -107,6 +123,13 @@ export function missingBatchPlan(goal: BatchGoals['writing'], checkpoint: Assist
   const distinct = new Set(eligibleSteps.map((step) => JSON.stringify([step.kind, step.entityId ?? step.entityTitle])))
   if (distinct.size < goal.minimum) return '应先登记至少 ' + goal.minimum + ' 个不同目标，当前登记 ' + distinct.size + ' 个。'
   return undefined
+}
+
+export function omitUnverifiedReadClaims(text: string): string {
+  const complete = /^\s*(?:[-*>#]+\s*)?(?:【通读核验】|(?:我|本轮)?已(?:经)?(?:(?:全部|完整)(?:通读|读完|读全|读取)|(?:通读|读完|读取)(?:了)?(?:全部|所有)|完整覆盖)|(?:全部|所有)(?:人物卡|人设卡|角色卡|世界观卡)?(?:均|都)?已(?:经)?(?:读完|通读))/
+  return text.split(/(?<=[。！？!?])|(?=\n)|(?<=\n)/)
+    .filter((sentence) => !complete.test(sentence))
+    .join('').trim()
 }
 
 export class BatchReadCoverage {

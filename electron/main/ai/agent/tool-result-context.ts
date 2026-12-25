@@ -5,6 +5,14 @@ const RECENT_TOOL_BATCHES = 2
 const EXCERPT_NOTICE = '【较早的搜索结果已缩短，以下保留条目来源和命中原文。需要更多上下文时可按条目 ID 精读。】'
 type ToolPart = Extract<ModelMessage, { role: 'tool' }>['content'][number]
 
+export function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record).sort()
+  return '{' + keys.map((key) => JSON.stringify(key) + ':' + stableStringify(record[key])).join(',') + '}'
+}
+
 function body(part: ToolPart): string {
   if (part.type !== 'tool-result') return ''
   const out = part.output

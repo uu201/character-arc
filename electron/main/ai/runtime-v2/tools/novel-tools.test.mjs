@@ -5,7 +5,6 @@ import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { initStoryStateSchema } from '../../../story-state-store.ts'
 import { selectTaskTools, canArchiveAudit } from '../tool-selection.ts'
-import { wrapToolsWithRuntimeBudget, createEvidenceLedger } from '../evidence-ledger.ts'
 
 registerHooks({
   resolve(name, ctx, next) {
@@ -26,6 +25,7 @@ const { createChapterTools } = await import('../../agent/tools/chapter-tools.ts'
 const { makeStageChapterEditTool } = await import('./stage-chapter-edit.ts')
 const { makeNovelTools } = await import('./novel-tools.ts')
 const { StagedChangesStore } = await import('../staged-changes-store.ts')
+const { wrapToolsWithRuntimeBudget, createEvidenceLedger } = await import('../evidence-ledger.ts')
 
 function fixture(t) {
   const db = globalThis.testDb = new DatabaseSync(':memory:')

@@ -45,7 +45,7 @@ import { claimsStagedChanges, omitUnverifiedStagingClaims, STAGING_RECOVERY_INST
 import { createClarificationTool, createSkillInteractionTools } from './skill-interaction'
 import { filterToolsBySurface } from './permission'
 import { TaskCheckpoint, formatTaskCheckpoint } from './task-checkpoint'
-import { BatchReadCoverage, missingBatchPlan, resolveBatchGoals, type BatchGoals } from './batch-goals'
+import { BatchReadCoverage, missingBatchPlan, omitUnverifiedReadClaims, resolveBatchGoals, type BatchGoals } from './batch-goals'
 
 export interface AgentLoopRunOptions {
   session: AssistantSession
@@ -80,6 +80,7 @@ export interface AgentLoopRunOptions {
   skillPlan?: { mode: SkillUseMode; items: SkillExecutionReceiptItem[] }
   resumeTask?: AssistantTaskCheckpoint
   batchGoals?: BatchGoals
+  requireStaging?: boolean
 }
 
 export interface AgentLoopRunResult {
@@ -406,6 +407,7 @@ export class AgentLoopCore {
     let errorMessage: string | undefined
 
     const stream = this.buildHandlers(sessionId, turnId, toolCalls, options.signal)
+    let recoveryStreamStart: number | undefined
 
     try {
       if (options.signal.aborted) throw new Error('aborted')
@@ -440,7 +442,7 @@ export class AgentLoopCore {
 
       // 按真实清单和暂存记录核验，在剩余轮数内最多补齐一次。
       // 已拒绝/已写回的记录也算实际产出，避免用户处理后被自动重新创建。
-      const missingStaging = taskChanges().length === 0 && claimsStagedChanges(finalText)
+      const missingStaging = taskChanges().length === 0 && (options.requireStaging ?? claimsStagedChanges(finalText))
       const hasPendingTask = task.snapshot().steps.some((step) => step.status === 'pending')
       const planGap = batchWrite ? missingBatchPlan(batchWrite, task.snapshot()) : undefined
       const readCheck = readCoverage?.summary()
@@ -457,13 +459,15 @@ export class AgentLoopCore {
           hasPendingTask
             ? `【任务完成度核验】\n${formatTaskCheckpoint(task.snapshot())}\n请在剩余 ${remainingSteps} 轮内继续完成未完成目标；不要重做已暂存内容。工具失败时修正参数或如实说明阻塞原因。如果用户仅要求讨论、建议或已撤回修改要求，不要擅自写入或强行完成清单。`
             : '',
-          hasUnread ? readCheck.text + ' 请按原请求读取未覆盖范围，已完整读取的条目无需重读。' : ''
+          hasUnread ? readCheck.text + ' 只读取尚未覆盖的范围。答复只补充新发现或明确修正先前结论，避免重写上一段正文。仍有缺口时如实说明。' : ''
         ].filter(Boolean).join('\n\n')
-        const notice = hasUnread ? '\n\n' + readCheck.text + ' 正在补读。\n\n' : hasPendingTask || planGap
+        const notice = hasPendingTask || planGap
           ? '\n\n【任务核验】目标清单仍有未完成项，正在当前请求内继续处理。\n\n'
-          : '\n\n【暂存核验】刚才的回复没有对应暂存记录，正在自动补生成。\n\n'
-        stream.handlers.onTextDelta(notice)
+          : '\n\n【暂存核验】目前没有对应暂存记录，正在自动补生成。\n\n'
+        if (hasUnread) finalText = omitUnverifiedReadClaims(finalText || streamedReply)
+        if (!hasUnread) stream.handlers.onTextDelta(notice)
         const traceCount = toolCalls.length
+        recoveryStreamStart = stream.getText().length
         const recovery = await this.runAgentImpl({
           ...params,
           maxSteps: remainingSteps,
@@ -472,10 +476,11 @@ export class AgentLoopCore {
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
         })
         if (options.signal.aborted) throw new Error('aborted')
-        const recoveryPrefix = hasUnread || planGap ? '' : finalText + notice
-        recoveryReply = recovery.finalText
+        const recoveryPrefix = hasUnread ? (finalText ? finalText + '\n\n' : '') : planGap ? '' : finalText + notice
+        recoveryReply = hasUnread && recovery.finalText.trim() === finalText.trim() ? '' : recovery.finalText
         const recoveryQuestion = pendingReply(recoveryPrefix)
-        finalText = recoveryQuestion ?? recoveryPrefix + recovery.finalText
+        finalText = recoveryQuestion ?? recoveryPrefix + recoveryReply
+        recoveryStreamStart = undefined
         agentIterations += recovery.iterations
         if (toolCalls.length === traceCount) toolCalls.push(...recovery.toolCalls)
         if (recovery.usage) {
@@ -489,6 +494,9 @@ export class AgentLoopCore {
         if (!recoveryQuestion && !recovery.finalText.trim()) throw new Error('自动补生成未返回可见回复，请检查暂存列表后重试。')
         if (!recoveryQuestion && missingStaging && !batchWrite && taskChanges().length === 0 && claimsStagedChanges(recovery.finalText)) {
           throw new Error('本轮未生成任何暂存变更。自动补生成后模型仍声称已暂存，但系统未找到实际记录，请重试；本轮没有内容可供写回。')
+        }
+        if (!recoveryQuestion && options.requireStaging && !batchWrite && taskChanges().length === 0) {
+          throw new Error('本轮需要暂存变更，但自动补生成后仍未产生可审阅的记录。')
         }
       }
       persistChapterProposals()
@@ -516,9 +524,13 @@ export class AgentLoopCore {
       } else if (!pendingQuestion && missingStaging && remainingSteps === 0) {
         throw new Error(`本次 ${params.maxSteps} 轮工具推理预算已用尽，但没有实际生成暂存变更；不能将本轮视为修改完成。请检查暂存区后继续。`)
       }
+      if (!pendingQuestion && options.requireStaging === false && claimsStagedChanges(finalText) && taskChanges().length === 0) {
+        finalText = [omitUnverifiedStagingClaims(finalText), '本轮没有生成待审阅的暂存项。'].filter(Boolean).join('\n\n')
+      }
       if (!pendingQuestion && readCoverage) {
         const coverage = readCoverage.summary()
-        finalText = coverage.complete ? [finalText.trim(), coverage.text].filter(Boolean).join('\n\n') : coverage.text
+        const reply = coverage.complete ? finalText.trim() : omitUnverifiedReadClaims(finalText || stream.getText())
+        finalText = [reply, coverage.text].filter(Boolean).join('\n\n')
       }
       // 若模型未产出任何可见文本，拒绝静默 done——转成 error 并附带诊断信息，
       // 便于定位到 provider/model 层的兼容问题（如中转站不吐流式正文、
@@ -545,19 +557,23 @@ export class AgentLoopCore {
         e = stagingError
       }
       // runAgent 抛错或被取消时没有返回值，仍需保存已接收的正文。
-      finalText = stream.getText() || finalText
+      finalText = recoveryStreamStart === undefined
+        ? finalText || stream.getText()
+        : [finalText, stream.getText().slice(recoveryStreamStart)].map((part) => part.trim()).filter(Boolean).join('\n\n')
       const readStatus = readCoverage?.summary()
-      if (readStatus && !readStatus.complete) finalText = readStatus.text
+      if (readStatus && !readStatus.complete) finalText = omitUnverifiedReadClaims(finalText)
+      if (claimsStagedChanges(finalText) && taskChanges().length === 0) finalText = omitUnverifiedStagingClaims(finalText)
       stream.flush()
       if (options.signal.aborted) {
         status = 'canceled'
+        if (readStatus) finalText = [finalText, readStatus.text].filter(Boolean).join('\n\n')
         const persistedTurn = this.conversation.getTurn(turnId)
         if (persistedTurn?.status === 'streaming'
           || (finalText && persistedTurn?.assistantMessage !== finalText)) {
           this.dispatch(sessionId, turnId, {
             kind: 'canceled',
             seq: 0,
-            content: finalText || undefined
+            content: finalText
           })
         }
       } else {
@@ -569,7 +585,8 @@ export class AgentLoopCore {
         this.dispatch(sessionId, turnId, {
           kind: 'error',
           seq: 0,
-          error: errorMessage
+          error: errorMessage,
+          content: finalText
         })
       }
     } finally {

@@ -1,4 +1,5 @@
-import type { Tool, ToolHandlerResult } from '../agent/tools/types'
+import type { Tool, ToolContext, ToolHandlerResult } from '../agent/tools/types'
+import { stableStringify } from '../agent/tool-result-context'
 import type { AssistantRuntimePlan } from './planner'
 
 export interface EvidenceSource {
@@ -59,16 +60,26 @@ export function createEvidenceLedger(): EvidenceLedger {
   return new EvidenceLedger()
 }
 
+// Working drafts and staged state must remain observable after tool-driven changes.
+const REUSABLE_PROJECT_READS = new Set(['read_project_data', 'read_chapter', 'read_chapter_range',
+  'list_chapters', 'list_outline_volumes', 'search_project', 'trace_entity', 'compare_chapters',
+  'check_continuity', 'read_story_state', 'get_writing_statistics', 'analyze_change_impact'])
+const MAX_REUSABLE_RESULTS = 32
+
 export function wrapToolsWithRuntimeBudget(
   tools: Tool[],
   plan: AssistantRuntimePlan,
-  ledger: EvidenceLedger
+  ledger: EvidenceLedger,
+  reuseReads = false
 ): Tool[] {
-  return tools.map((tool) => ({
-    ...tool,
-    handler: async (input, ctx) => {
-      const args = normalizeArgs(input)
-      const kind = classifyTool(tool.definition.name)
+  const reusable = new Map<string, Promise<ToolHandlerResult>>()
+  let activeMutations = 0
+  return tools.map((tool) => {
+    const name = tool.definition.name
+    const canReuse = reuseReads && REUSABLE_PROJECT_READS.has(name)
+    const mutates = name.startsWith('stage_') || name === 'knowledge_save_document' || name === 'skill_run_script'
+    const execute = async (args: Record<string, unknown>, ctx: ToolContext): Promise<ToolHandlerResult> => {
+      const kind = classifyTool(name)
       if (kind === 'read') {
         if (plan.maxReadToolCalls > 0 && ledger.readCalls >= plan.maxReadToolCalls) {
           return stopForBudget(ledger, `本次发送的读取次数已达上限（${plan.maxReadToolCalls} 次）。这是用户在“助手执行上限”中设置的资料读取预算，可在设置中调高或设为 0（不单独限次），下一次发送生效。请基于已有证据回答，并如实列出未完成内容；此读取上限不影响搜索或暂存，但仍需遵守搜索和推理轮数设置。`)
@@ -83,12 +94,49 @@ export function wrapToolsWithRuntimeBudget(
         ledger.stageCalls += 1
       }
 
-      const nextArgs = coerceLightweightArgs(tool.definition.name, args, plan, ledger)
-      const result = await tool.handler(nextArgs, ctx)
-      ledger.recordToolResult(tool.definition.name, nextArgs, result)
+      const result = await tool.handler(args, ctx)
+      ledger.recordToolResult(name, args, result)
       return result
     }
-  }))
+    return {
+      ...tool,
+      // Only the turn cache can invalidate results after a working draft changes.
+      reuseResult: canReuse ? false : tool.reuseResult,
+      handler: async (input, ctx) => {
+        ctx.signal?.throwIfAborted()
+        const args = coerceLightweightArgs(name, normalizeArgs(input), plan, ledger)
+        if (mutates && reuseReads) {
+          reusable.clear()
+          activeMutations++
+          try {
+            return await execute(args, ctx)
+          } finally {
+            activeMutations--
+          }
+        }
+        if (!canReuse || activeMutations > 0) return execute(args, ctx)
+        const key = stableStringify([ctx.projectId, name, args])
+        const cached = reusable.get(key)
+        if (cached) return cached
+
+        const pending = execute(args, ctx)
+        reusable.set(key, pending)
+        if (reusable.size > MAX_REUSABLE_RESULTS) {
+          const oldest = reusable.keys().next().value
+          if (oldest !== undefined) reusable.delete(oldest)
+        }
+        // Retry failed observations. A late result cannot delete a newer entry.
+        try {
+          const result = await pending
+          if (result.isError && reusable.get(key) === pending) reusable.delete(key)
+          return result
+        } catch (error) {
+          if (reusable.get(key) === pending) reusable.delete(key)
+          throw error
+        }
+      }
+    }
+  })
 }
 
 function normalizeArgs(input: Record<string, unknown>): Record<string, unknown> {

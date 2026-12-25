@@ -140,6 +140,20 @@ test('工具执行后的核验正文替换旧声明，回放保留工具失败�
   assert.equal(message.toolCalls[0].status, 'error')
 })
 
+test('补读报错后回放保留回复正文和独立的错误提示', async () => {
+  const draft = '建议宋砚承担情节转折。'
+  const error = '模型连接中断\n【通读核验】已完整覆盖 52/53 条。'
+  const { assistant } = await assistantHarness('error', [
+    { kind: 'agent_status', seq: 2, message: '正在补读未覆盖的设定…' },
+    { kind: 'chunk', seq: 3, delta: '许星可以从调查线切入。' },
+    { kind: 'error', seq: 4, error, content: draft + '\n\n许星可以从调查线切入。' }
+  ])
+  const message = assistant.messages.value[0]
+  assert.equal(message.assistantMessage, draft + '\n\n许星可以从调查线切入。')
+  assert.equal(message.flowBlocks[0].content, message.assistantMessage)
+  assert.equal(message.error, error.replace('\n', ' '))
+})
+
 test('全局助手回放实际未完成任务时展示继续入口，不再被项目作用域屏蔽', async () => {
   const { assistant } = await assistantHarness()
   assert.equal(assistant.messages.value[0].resumable.label, '继续剩余 2 项')

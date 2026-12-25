@@ -464,15 +464,17 @@ export function useAssistant(options: UseAssistantOptions) {
           workflowSteps.set(`${evt.step.skillId}:${evt.step.id}`, evt.step)
           break
         case 'done':
-        case 'canceled': {
+        case 'canceled':
+        case 'error': {
+          if (evt.kind === 'error') finalError = formatAssistantError(evt.error)
           // 核验后的终稿可能替换进度说明或纠正先前的完成声明。保留工具和暂存记录。
-          if (evt.kind === 'done' && evt.content && !evt.content.startsWith(assistantMessage)) {
+          if (evt.content !== undefined && !evt.content.startsWith(assistantMessage)) {
             assistantMessage = evt.content
             const last = flowBlocks.at(-1)
             // 收尾只返回最终回答时保留工具前的进度段。核验改写了结论时仍以终稿为准。
             if (last?.kind === 'assistant' && last.content === evt.content) break
             flowBlocks = flowBlocks.filter((block) => block.kind !== 'assistant')
-            appendAnswer(evt.seq, evt.content)
+            if (evt.content) appendAnswer(evt.seq, evt.content)
             break
           }
           const delta = getAssistantTerminalDelta(assistantMessage, evt.content)
@@ -482,9 +484,6 @@ export function useAssistant(options: UseAssistantOptions) {
           }
           break
         }
-        case 'error':
-          finalError = formatAssistantError(evt.error)
-          break
         default:
           break
       }

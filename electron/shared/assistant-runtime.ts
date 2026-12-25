@@ -144,7 +144,7 @@ export type TurnEvent =
   | { kind: 'resumable'; seq: number; label: string; prompt: string; reason?: string }
   | { kind: 'done'; seq: number; content: string }
   | { kind: 'canceled'; seq: number; content?: string }
-  | { kind: 'error'; seq: number; error: string }
+  | { kind: 'error'; seq: number; error: string; content?: string }
 
 /** 事件在 SQLite 表中的持久化形态。 */
 export interface PersistedTurnEvent {

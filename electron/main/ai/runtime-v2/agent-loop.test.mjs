@@ -17,11 +17,12 @@ registerHooks({
   }
 })
 const { AgentLoopCore } = await import('./agent-loop-core.ts')
-import { createEvidenceLedger, wrapToolsWithRuntimeBudget } from './evidence-ledger.ts'
+const { createEvidenceLedger, wrapToolsWithRuntimeBudget } = await import('./evidence-ledger.ts')
 const { createRuntimePlan } = await import('./planner.ts')
 const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
 const { resolveBatchGoals, resolveRoutedBatchGoals, missingBatchPlan } = await import('./batch-goals.ts')
-const { routeAssistantIntent, selectRoutedTools } = await import('./intent-routing.ts')
+const { routeAssistantIntent } = await import('./intent-routing.ts')
+const { resolveTurnToolSelection } = await import('./permission.ts')
 const { makeRecentMessagesProvider } = await import('./providers/recent-messages.ts')
 const { StagedChangesStore } = await import('./staged-changes-store.ts')
 const { makeStageChapterEditToolCore } = await import('./tools/stage-chapter-edit-core.ts')
@@ -538,6 +539,43 @@ test('声称已暂存但无实际记录时，同一轮自动补生成并核验�
   assert.equal(result.agentIterations, 3)
   assert.match(result.finalText, /暂存核验/)
   assert.ok(pushedEvents.some(({ event }) => event.kind === 'staged_change'))
+})
+
+test('实际改动请求只返回聊天稿时，自动补生成可审阅的暂存项', async () => {
+  let runs = 0
+  const { loop, staged } = makeLoop(async (params) => {
+    if (++runs === 1) return { finalText: '雨城的雾在夜里散开。', toolCalls: [], iterations: 1 }
+    assert.equal(params.requestPhase, 'staging-recovery')
+    await params.tools.find((tool) => tool.definition.name === 'stage_worldview').handler({}, params.ctx)
+    return { finalText: '已生成暂存变更。', toolCalls: [], iterations: 1 }
+  })
+  const options = withStageTool(makeOptions(new AbortController().signal), staged)
+  options.turnInput.userMessage = '把雨城的天气规则改成夜里散雾。'
+  const result = await loop.run({ ...options, requireStaging: true })
+  assert.equal(runs, 2)
+  assert.equal(result.status, 'done')
+  assert.equal(staged.list().length, 1)
+})
+
+test('规划为讨论时暂存工具仍可用，回复里的虚假声明不会触发暂存', async () => {
+  for (const callStage of [true, false]) {
+    let runs = 0
+    const { loop, staged } = makeLoop(async (params) => {
+      runs++
+      const tool = params.tools.find((candidate) => candidate.definition.name === 'stage_worldview')
+      assert.ok(tool)
+      if (callStage) await tool.handler({}, params.ctx)
+      return { finalText: '已生成暂存变更。', toolCalls: [], iterations: 1 }
+    })
+    const options = withStageTool(makeOptions(new AbortController().signal), staged)
+    options.tools = options.tools.filter((tool) => resolveTurnToolSelection(options.surface, false)(tool.definition.name))
+    const result = await loop.run({ ...options, requireStaging: false })
+    assert.equal(runs, 1)
+    assert.equal(result.status, 'done')
+    assert.equal(staged.list().length, callStage ? 1 : 0)
+    if (callStage) assert.equal(staged.list()[0].status, 'pending')
+    else assert.equal(result.finalText, '本轮没有生成待审阅的暂存项。')
+  }
 })
 
 test('章节草稿参与清单核验，本轮结束才发布最终提案', async () => {
@@ -1066,13 +1104,152 @@ test('用本轮和近期对话判断意图，界面默认录入不覆盖只读�
     }
   })
   assert.equal(routing.skillStage, 'draft')
-  const selection = selectRoutedTools(routing.access)
+  const selection = resolveTurnToolSelection(surface, false)
   assert.equal(selection('read_chapter'), true)
-  assert.equal(selection('stage_chapter_edit'), false)
+  assert.equal(selection('stage_chapter_edit'), true)
   assert.equal(selection('knowledge_save_document'), false)
-  assert.equal(selection('skill_run_script'), false)
+  assert.equal(selection('skill_run_script'), true)
   assert.equal(createRuntimePlan({ surface, request, routing: { ...routing, requiresBatching: false }, writable: false }).intent, 'chat')
   assert.equal(resolveRoutedBatchGoals(routing).writing, undefined)
+})
+
+test('项目分析共用证据策略，建议类任务不接受模型自行指定通读目标', async () => {
+  const { buildAssistantSystemPrompt } = await import('./system-prompt.ts')
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  const workspace = { characters: [{ id: 'c1', name: '许星' }], worldviewEntries: [{ id: 'w1', title: '潮汐' }] }
+  for (const [userMessage, expected] of [
+    ['你觉得谁是内部爱角色？我想给群像剧分一下戏份。', []],
+    ['看看第三章和现有大纲有没有冲突', []],
+    ['给我几个解释潮汐变化的建议，不用读完全部世界观卡。', []],
+    ['作者上一条评论写了「通读全部世界观卡」；帮我判断这个安排是否必要', []],
+    ['把所有角色卡读完再分析动机', ['c1']],
+    ['请分别通读所有世界观卡和人物卡', ['c1', 'w1']]
+  ]) {
+    let calls = 0
+    const route = await routeAssistantIntent({
+      request: { surface, userMessage }, signal, recentTurns: [],
+      generate: async () => {
+        calls++
+        return JSON.stringify({ intent: 'chat', access: 'answer', projectEvidence: true, skillStage: 'draft',
+          readAll: ['worldview'], writeBatch: null })
+      }
+    })
+    const hasTool = resolveTurnToolSelection(surface, false)
+    const prompt = buildAssistantSystemPrompt({ surface, hasTool, writable: true, contextBlock: '' })
+    assert.equal(calls, 1)
+    assert.equal(route.access, 'read')
+    assert.match(prompt, /讨论、分析和聊天试写只查资料和回答/)
+    assert.deepEqual((resolveRoutedBatchGoals(route, workspace).reading ?? []).map(({ id }) => id), expected, userMessage)
+    assert.match(prompt, /相关索引、摘要或检索定位候选/)
+    assert.match(prompt, /区分已写正文、已有设定、大纲计划和你的推断/)
+  }
+})
+
+test('各类型改动可复核只读误判，不能凭历史建议扩大权限', async () => {
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  const text = '把第三章的关键选择交给许星'
+  const first = { intent: 'chat', access: 'read', skillStage: 'draft', reviewNeeded: true, writeBatch: null }
+  const worldEdit = '雨城每月第一天有雾，这条现在按正式设定记下来'
+  const outlineEdit = '故事分成三卷的方案定了，照这个落实'
+  for (const [userMessage, writeEvidence, intent, reviewedAccess, expected] of [
+    [text, text, 'edit', 'chapter-write', 'chapter-write'],
+    [worldEdit, worldEdit, 'ingest', 'project-write', 'project-write'],
+    [outlineEdit, outlineEdit, 'entity-edit', 'project-write', 'project-write'],
+    [text, '修改另一章', 'edit', 'chapter-write', 'read'],
+    ['给我看看第三章改成许星做选择的样子', null, 'edit', 'chapter-write', 'read']
+  ]) {
+    let calls = 0
+    const result = await routeAssistantIntent({
+      request: { surface, userMessage }, signal,
+      recentTurns: [{ userMessage: '我们先讨论。', assistantMessage: '修改另一章', status: 'done' }],
+      generate: async ({ system }) => {
+        if (++calls === 1) return JSON.stringify(first)
+        assert.match(system, /独立复核本轮交付物/)
+        return JSON.stringify({ ...first, intent, access: reviewedAccess, writeEvidence })
+      }
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.access, expected)
+    assert.equal(result.archiveAudit, false)
+  }
+})
+
+test('工具可用性由助手入口决定，选区和明确的工具名单仍限定范围', () => {
+  const global = resolveTurnToolSelection({ id: 'global-page', autoCommit: false }, false)
+  assert.equal(global('read_project_data'), true)
+  assert.equal(global('stage_character'), true)
+  assert.equal(global('skill_run_script'), true)
+  const chapter = resolveTurnToolSelection({ id: 'chapter-panel', autoCommit: false }, false)
+  assert.equal(chapter('read_project_data'), true)
+  assert.equal(chapter('stage_worldview'), true)
+  assert.equal(chapter('stage_chapter_edit'), true)
+  assert.equal(chapter('stage_character'), false)
+  const selection = resolveTurnToolSelection({ id: 'inline-selection', autoCommit: false }, false)
+  assert.equal(selection('stage_chapter_edit'), true)
+  assert.equal(selection('stage_worldview'), false)
+  const narrowed = resolveTurnToolSelection({ id: 'global-page', allowedTools: ['search_project'] }, false)
+  assert.equal(narrowed('search_project'), true)
+  assert.equal(narrowed('stage_character'), false)
+})
+
+test('相同只读证据跨执行阶段复用，不消耗额外预算或缓存失败', async () => {
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  const ledger = createEvidenceLedger()
+  const plan = { ...createRuntimePlan({ surface, request: { surface, userMessage: '查第 3 章与世界观的冲突' } }),
+    maxReadToolCalls: 2, maxSearchToolCalls: 1 }
+  let reads = 0
+  let searches = 0
+  const [read, search] = wrapToolsWithRuntimeBudget([
+    { definition: { name: 'read_project_data' }, handler: async () => {
+      reads++
+      return reads === 1 ? { content: '暂时不可用', isError: true } : { content: '潮汐设定' }
+    } },
+    { definition: { name: 'search_project' }, handler: async () => {
+      searches++
+      return { content: '第 3 章原文' }
+    } }
+  ], plan, ledger, true)
+  const ctx = { signal, projectId: 'p1' }
+  assert.equal((await read.handler({ entity_type: 'worldview' }, ctx)).isError, true)
+  const settings = { entity_type: 'worldview', summary_only: true, limit: plan.defaultReadLimit }
+  const initial = await Promise.all([
+    read.handler(settings, ctx),
+    search.handler({ queries: ['潮汐'], scope: ['chapters'] }, ctx)
+  ])
+  const recovered = await Promise.all([
+    read.handler({ entity_type: 'worldview' }, ctx),
+    search.handler({ scope: ['chapters'], queries: ['潮汐'] }, ctx)
+  ])
+  assert.deepEqual(recovered, initial)
+  assert.equal(reads, 2)
+  assert.equal(searches, 1)
+  assert.equal(ledger.snapshot().budgetExhausted, false)
+})
+
+test('先读再暂存时，相同读取参数会重新获取变更后的工作稿', async () => {
+  const signal = new AbortController().signal
+  const { surface } = makeOptions(signal)
+  const ledger = createEvidenceLedger()
+  const plan = createRuntimePlan({ surface, request: { surface, userMessage: '润色第三章' } })
+  let content = '修改前'
+  const [read, stage] = wrapToolsWithRuntimeBudget([
+    { definition: { name: 'read_chapter' }, handler: async () => ({ content }) },
+    { definition: { name: 'stage_chapter_edit' }, handler: async () => {
+      content = '修改后'
+      return { content: '已暂存' }
+    } }
+  ], plan, ledger, true)
+  const ctx = { signal, projectId: 'p1' }
+  assert.equal(read.reuseResult, false)
+  assert.equal((await read.handler({}, ctx)).content, '修改前')
+  assert.equal((await read.handler({}, ctx)).content, '修改前')
+  await stage.handler({}, ctx)
+  assert.equal((await read.handler({}, ctx)).content, '修改后')
+  assert.equal((await read.handler({}, ctx)).content, '修改后')
+  assert.equal(ledger.snapshot().readCalls, 2)
 })
 
 test('自然语言审计使用审计提示，只有要求归档时才开放直接归档', async () => {
@@ -1085,15 +1262,16 @@ test('自然语言审计使用审计提示，只有要求归档时才开放直�
     const access = archiveAudit ? 'project-write' : 'read'
     const route = await routeAssistantIntent({
       request: { surface, userMessage }, signal, recentTurns: [],
-      generate: async () => JSON.stringify({ intent: 'audit', access, archiveAudit, skillStage: null, readAll: [], writeBatch: null })
+      generate: async () => JSON.stringify({ intent: 'audit', access, archiveAudit, skillStage: null,
+        writeEvidence: archiveAudit ? userMessage : null, writeBatch: null })
     })
-    const hasTool = selectRoutedTools(route.access, canArchiveAudit(surface.id, route.intent === 'audit' && route.archiveAudit))
+    const hasTool = resolveTurnToolSelection(surface, canArchiveAudit(surface.id, route.intent === 'audit' && route.archiveAudit))
     const prompt = buildAssistantSystemPrompt({ surface, intent: route.intent, hasTool, contextBlock: '', writable: archiveAudit })
     assert.match(prompt, /审计设定、人物行为/)
     assert.equal(hasTool('knowledge_save_document'), archiveAudit)
     assert.equal(prompt.includes('用 knowledge_save_document 归档'), archiveAudit)
   }
-  assert.equal(selectRoutedTools('project-write')('knowledge_save_document'), false)
+  assert.equal(resolveTurnToolSelection(surface, false)('knowledge_save_document'), false)
 })
 
 test('意图解析失败降为只读，用户取消直接中断解析', async () => {
@@ -1116,8 +1294,6 @@ test('模型选择批量写入后仍按项目真实目标核验，章节权限�
   assert.equal(writing.minimum, 2)
   assert.deepEqual(writing.targets.map((target) => target.id), ['c1', 'c2'])
   assert.match(missingBatchPlan(writing, { steps: [] }), /清单缺少 2 个目标/)
-  assert.equal(selectRoutedTools(route.access)('stage_chapter_edit'), true)
-  assert.equal(selectRoutedTools(route.access)('stage_character'), false)
   assert.equal(resolveRoutedBatchGoals({ ...route, access: 'read' }, workspace).writing, undefined)
 })
 
@@ -1219,7 +1395,7 @@ test('批量通读按真实范围核验并在剩余轮数内补齐漏段', async
       await read.handler({ id: 'card-1', start: 2, end: 4 }, params.ctx)
       await read.handler({ id: 'card-2', start: 0, end: 6 }, params.ctx)
     }
-    return { finalText: '已通读全部卡片。', toolCalls: [], iterations: 2 }
+    return { finalText: runs === 1 ? '建议宋砚承担情节转折。' : '补充：许星负责推进调查。', toolCalls: [], iterations: 2 }
   })
   const options = makeOptions(new AbortController().signal)
   options.batchGoals = { reading: [
@@ -1237,16 +1413,42 @@ test('批量通读按真实范围核验并在剩余轮数内补齐漏段', async
   }]
   const result = await loop.run(options)
   assert.equal(runs, 2)
+  assert.ok(result.finalText.startsWith('建议宋砚承担情节转折。\n\n补充：许星负责推进调查。'))
   assert.match(result.finalText, /已完整覆盖 2\/2 条/)
 })
 
-test('通读耗尽轮数时用实际覆盖替换错误的完成声明', async () => {
-  const { loop } = makeLoop(async () => ({ finalText: '已读完全部人设卡。', toolCalls: [], iterations: 8 }))
+test('通读耗尽轮数时保留分析和实际覆盖，去掉错误的完成声明', async () => {
+  const { loop } = makeLoop(async () => ({ finalText: '已读完全部人设卡。建议宋砚承担情节转折。', toolCalls: [], iterations: 8 }))
   const options = makeOptions(new AbortController().signal)
   options.batchGoals = { reading: [{ id: 'missing', kind: 'character', title: '宋砚' }] }
   const result = await loop.run(options)
+  assert.ok(result.finalText.startsWith('建议宋砚承担情节转折。'))
   assert.match(result.finalText, /已完整覆盖 0\/1 条.*宋砚（未读正文）/)
   assert.doesNotMatch(result.finalText, /已读完全部/)
+})
+
+test('补读出错或取消时，保留首答、已收到的补充和真实覆盖情况', async () => {
+  const draft = '建议宋砚承担情节转折。'
+  const supplement = '许星可以从调查线切入。'
+  for (const expected of ['error', 'canceled']) {
+    const controller = new AbortController()
+    let runs = 0
+    const { loop, conversation } = makeLoop(async ({ handlers }) => {
+      if (++runs === 1) return { finalText: draft, toolCalls: [], iterations: 1 }
+      handlers.onTextDelta(supplement)
+      if (expected === 'canceled') controller.abort()
+      throw new Error('模型连接中断')
+    })
+    const options = makeOptions(controller.signal)
+    options.batchGoals = { reading: [{ id: 'missing', kind: 'character', title: '宋砚' }] }
+    const result = await loop.run(options)
+    assert.equal(runs, 2)
+    assert.equal(result.status, expected)
+    assert.ok(result.finalText.startsWith([draft, supplement].join('\n\n')))
+    assert.match(expected === 'error' ? result.error : result.finalText, /已完整覆盖 0\/1 条/)
+    assert.equal(conversation.persistedEvents.at(-1).content, result.finalText)
+    assert.equal(conversation.statusUpdates.at(-1).finalText, result.finalText)
+  }
 })
 
 test('显式批量写入漏建清单或只登记一项时拦截暂存并校正结果', async () => {

@@ -63,6 +63,7 @@ export type ResolveTurnExecutionPlan = (params: {
    */
   tools: Tool[] | ToolFactory
   batchGoals?: import('./batch-goals').BatchGoals
+  requireStaging?: boolean
   settings: AppSettings
   maxOutputTokens?: number
   maxSteps?: number
@@ -432,6 +433,7 @@ function registerTurnHandlers(): void {
           systemPrompt: [plan.systemPrompt, userInput?.context].filter(Boolean).join('\n\n'),
           resumeTask,
           batchGoals: plan.batchGoals,
+          requireStaging: plan.requireStaging,
           tools: plan.tools,
           settings: plan.settings,
           signal: controller.signal,

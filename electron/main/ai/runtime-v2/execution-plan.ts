@@ -7,7 +7,7 @@
  *   3. assembleContextBlock(result) → markdown 段
  *   4. buildAssistantSystemPrompt(surface, contextBlock) → system prompt
  *   5. 组装工具集：read/search/list（老工具，剥离 edit_chapter）+ stage_chapter_edit（工厂形态）
- *   6. filterToolsBySurface(tools, surface) → 权限过滤
+ *   6. 按助手入口组装工具能力
  *   7. 返回 { systemPrompt, tools, settings, maxOutputTokens }
  */
 
@@ -25,7 +25,7 @@ import { normalizeSettings, validateSettings } from '../settings'
 import { aiGenerateText } from '../generate'
 import { normalizeAssistantExecutionSettings } from '../../../shared/assistant-execution-settings'
 import { assembleContextBlock, contextBuilder, estimateTokens } from './context-builder'
-import { filterToolsBySurface, isToolAllowed, resolveAllowedMatchers } from './permission'
+import { resolveAllowedMatchers, resolveTurnToolSelection } from './permission'
 import { buildAssistantSystemPrompt } from './system-prompt'
 import { stagedChangesStore } from './staged-changes-store'
 import { makeStageChapterEditTool } from './tools/stage-chapter-edit'
@@ -36,7 +36,7 @@ import { makeStageEntitiesTools } from './tools/stage-entities'
 import { makeStageProjectEntityTools } from './tools/stage-project-entities'
 import { makeNovelTools } from './tools/novel-tools'
 import { canArchiveAudit } from './tool-selection'
-import { routeAssistantIntent, selectRoutedTools, type AssistantIntent } from './intent-routing'
+import { routeAssistantIntent, type AssistantIntent } from './intent-routing'
 import { cosineSimilarity, embedTexts, providerSupportsEmbedding } from '../embedding-service'
 import { makeStoryStateTools } from './tools/story-state-tools'
 import { ensureWorkspaceDb } from '../../workspace-store'
@@ -90,22 +90,14 @@ export function createExecutionPlanner(
         preferLowReasoning: true
       })
     })
-    const archiveAudit = canArchiveAudit(surface.id, routing
-      ? routing.intent === 'audit' && routing.archiveAudit
-      : request.intentHint === 'global-assistant-v2:audit')
-    const selection = routing
-      ? selectRoutedTools(routing.access, archiveAudit)
-      : (name: string) => name !== 'knowledge_save_document' || archiveAudit
+    const archiveAudit = canArchiveAudit(surface.id, routing?.archiveAudit === true)
+    const hasTool = resolveTurnToolSelection(surface, archiveAudit)
     const workspace = getProjectView(snapshot, session.projectId)?.workspace
     const batchGoals = routing
       ? resolveRoutedBatchGoals(routing, workspace)
       : resolveBatchGoals(resumeGoal ?? request.userMessage, workspace)
     const allowed = resolveAllowedMatchers(surface)
-    const hasTool = (name: string) => selection(name) && isToolAllowed(name, allowed)
-    const writable = ['stage_chapter_edit', 'stage_story_state', 'stage_worldview', 'stage_character',
-      'stage_outline', 'stage_project_metadata'].some(hasTool) || Boolean(surface.allowedTools?.some(
-      pattern => pattern.startsWith('stage_') && selection(pattern)
-    ))
+    const writable = allowed.some((matcher) => matcher === '*' || matcher.startsWith('stage_'))
     const effectiveHint = !routing || (writable && request.intentHint?.endsWith(':' + routing.intent))
       ? request.intentHint
       : undefined
@@ -154,12 +146,11 @@ export function createExecutionPlanner(
       hasTool, writable,
       surface: routedSurface,
       skillInteraction: skillPolicy.mode !== 'off' && canLoad &&
-        isToolAllowed('skill_workflow', allowed) && isToolAllowed('skill_ask_user', allowed),
+        hasTool('skill_workflow') && hasTool('skill_ask_user'),
       intentHint: effectiveHint,
       intent: routing?.intent,
       contextBlock: [
         runtimePlan.guidance,
-        routing && !writable ? '按用户要求的篇幅和深度作答。资料充分就结束本轮；修改意图含糊时先请用户澄清。' : '',
         skillPolicy.mode === 'off' ? '' : skillPlan.prompt,
         contextBlock
       ].filter(Boolean).join('\n\n---\n\n')
@@ -278,9 +269,10 @@ export function createExecutionPlanner(
         })
       ]
       return wrapToolsWithRuntimeBudget(
-        filterToolsBySurface(combined, surface).filter(t => selection(t.definition.name)),
+        combined.filter((tool) => hasTool(tool.definition.name)),
         runtimePlan,
-        evidenceLedger
+        evidenceLedger,
+        true
       )
     }
 
@@ -299,6 +291,8 @@ export function createExecutionPlanner(
       runtimePlan,
       evidenceLedger,
       batchGoals,
+      requireStaging: writable && Boolean(routing && routing.intent !== 'audit' &&
+        (routing.access === 'chapter-write' || routing.access === 'project-write')),
       skillPlan: { mode: skillPolicy.mode, items: skillPlan.items }
     }
   }

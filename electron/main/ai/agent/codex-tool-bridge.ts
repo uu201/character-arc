@@ -1,7 +1,7 @@
 import type { AiAgentStreamHandlers, AiRunUsage, AppSettings, ToolCallTrace } from '../shared-types'
 import { runCodexCli } from '../codex-cli'
 import { stripReasoningMarkup } from '../reasoning'
-import { makeResultReferences } from './tool-result-context'
+import { makeResultReferences, stableStringify } from './tool-result-context'
 import type { Tool, ToolContext } from './tools/types'
 import type { TurnImageAttachment } from '@shared/assistant-runtime'
 
@@ -40,14 +40,6 @@ const MAX_TOOL_RESULT_CHARS = 20_000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`).join(',')}}`
 }
 
 function mergeUsage(a: AiRunUsage | undefined, b: AiRunUsage | undefined): AiRunUsage | undefined {

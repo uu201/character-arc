@@ -52,6 +52,12 @@ export function resolveAllowedMatchers(
   return DEFAULT_PERMISSION_MATRIX[surface.id] ?? []
 }
 
+/** Scope selects the tools. Direct audit archiving also requires explicit authorization. */
+export function resolveTurnToolSelection(surface: SurfaceDefinition, archiveAudit: boolean): (name: string) => boolean {
+  const matchers = resolveAllowedMatchers(surface)
+  return (name) => isToolAllowed(name, matchers) && (name !== 'knowledge_save_document' || archiveAudit)
+}
+
 /** 具备 `definition.name` 字段的最小 Tool 形状，便于测试与解耦。 */
 export interface NamedTool {
   definition: { name: string }
