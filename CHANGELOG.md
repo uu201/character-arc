@@ -4,6 +4,27 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.24.3] - 2026-12-25
+
+### 创作助手
+
+- **补读时保留已经生成的回复。** 补查资料后会追加新发现。即使补读失败、手动停止或仍有漏读，已有回答也会保留，并显示实际读到的范围。
+- **按需查资料，明确的改动直接暂存。** 助手会复用同一轮已经查到的资料，只有你明确要求时才核验是否逐条通读。明确要求修改项目时，助手可以直接准备暂存项，等你审阅后再写回。
+
+### AI 调用日志
+
+- **按条导出，方便排查问题。** 点击日志卡片右上角的「导出」，将这一轮已记录的对话、请求上下文和工具结果保存为 JSON。文件名包含调用时间、项目名、任务名和日志短编号。旧日志缺少上下文时，导出文件会注明。
+
+### 下载说明
+
+版本发布后，打开 [v1.24.3 发布页][1.24.3]，展开「Assets（下载文件）」，按系统和处理器选择安装包。
+
+- **Windows Intel／AMD 电脑**下载 `CharacterArc-1.24.3-x64-setup.exe`，Windows ARM 电脑下载 `CharacterArc-1.24.3-arm64-setup.exe`。下载后双击安装。
+- **Mac（Apple M 系列芯片）**下载 `CharacterArc-1.24.3-mac-arm64.dmg`，Intel Mac 下载 `CharacterArc-1.24.3-mac-x64.dmg`。打开后把弧光拖到「应用程序」文件夹，也可以选择同架构的 `.zip`。
+- **Linux Intel／AMD 电脑**下载 `CharacterArc-1.24.3-linux-x86_64.AppImage`，Linux ARM 设备下载 `CharacterArc-1.24.3-linux-arm64.AppImage`。给文件执行权限后即可打开。Debian、Ubuntu 也可以选择同架构的 `amd64.deb` 或 `arm64.deb` 安装包。
+
+[1.24.3]: https://github.com/uu201/character-arc/releases/tag/v1.24.3
+
 ## [1.24.2] - 2026-12-22
 
 ### 创作助手
