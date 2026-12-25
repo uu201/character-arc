@@ -4,10 +4,10 @@
 
 # CharacterArc
 
-### 弧光 ·  AI 小说创作桌面应用
+### 弧光 · AI 小说创作桌面应用
 
 <p>
-  面向需要长期维护项目设定、角色关系、剧情结构与章节正文的创作者
+  在同一个工作台管理设定、角色、大纲和正文，用 AI 查资料、分析剧情和协作改稿
 </p>
 
 <p>
@@ -17,7 +17,7 @@
 <p>
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" />
   <img alt="Version" src="https://img.shields.io/badge/version-v1.24.3-f59e0b?style=flat-square" />
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-0ea5e9?style=flat-square" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" />
   <img alt="Electron" src="https://img.shields.io/badge/Electron-37-47848f?style=flat-square&logo=electron&logoColor=white" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vue.js&logoColor=white" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square&logo=typescript&logoColor=white" />
@@ -25,104 +25,73 @@
 </p>
 
 <p>
+  <a href="#-快速开始">快速开始</a> ·
   <a href="#-功能概览">功能概览</a> ·
   <a href="#-截图">截图</a> ·
-  <a href="#-快速开始">快速开始</a> ·
-  <a href="#-技术栈">技术栈</a> ·
-  <a href="#-内置-skill-包">Skill 包</a> ·
-  <a href="#-鸣谢">鸣谢</a>
+  <a href="#-开发与打包">开发与打包</a> ·
+  <a href="#-内置-skill-包">Skill 包</a>
 </p>
 
 </div>
 
 ---
 
-## ✨ 项目简介
+## ⚡ 快速开始
 
-CharacterArc（弧光）不是"只会对话的 AI 壳子"，而是一套围绕小说项目组织、章节写作与 AI 协作搭起来的桌面工作台。
+### 下载安装
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>🏠 本地优先</h4>
-      <p>项目数据保存在本机 SQLite，无需依赖在线服务，写作内容完全自己掌控。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h4>📦 项目隔离</h4>
-      <p>每个项目独立维护设定、章节、知识库与 AI 运行记录，互不干扰。</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>📖 章节导向</h4>
-      <p>大纲、灵感、知识和 AI 能力最终都围绕章节创作落地。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h4>🧩 Skill 驱动</h4>
-      <p>AI 调用可按任务自动匹配内置 / 项目级 Skill 包，并支持 Agent Loop 调度。</p>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
-      <h4>🌐 多厂商接入</h4>
-      <p>支持 Codex CLI、OpenAI 兼容接口（DeepSeek、通义千问、智谱、Kimi、SiliconFlow、Ollama 等）和 Anthropic 协议（官方及中转站）。</p>
-    </td>
-  </tr>
-</table>
+打开 [GitHub Releases](https://github.com/uu201/character-arc/releases)，在发布页的「Assets」中按系统和处理器选择安装包。各版本的具体文件名见 [更新日志](CHANGELOG.md)。
+
+| 系统 | 选择与安装 |
+|---|---|
+| Windows | Intel 或 AMD 电脑选 `-x64-setup.exe`，ARM 电脑选 `-arm64-setup.exe`。双击运行安装程序。 |
+| macOS | Apple 芯片选 `arm64`，Intel 芯片选 `x64`。打开 `.dmg` 后把弧光拖到「应用程序」文件夹，也可使用同架构的 `.zip`。 |
+| Linux | 按架构选择 `.AppImage`，授予执行权限后打开。Debian 和 Ubuntu 也可使用同架构的 `.deb`。 |
+
+### 开始写作
+
+1. 在项目中心新建小说项目。已有 TXT 正文时，也可以用「导入续写」创建项目。
+2. 如需 AI 功能，打开「设置 → AI 接口配置」，选择服务商，填写其要求的 API Key、Base URL 和模型，并测试连接。可以保存多套配置，在标题栏切换。选择本机 Codex CLI 时，复用本机 CLI 的登录状态。
+3. 在「AI 助手」里直接说出需求，例如「点评这两章」或「润色当前章」。明确要求修改时，助手会准备待审阅的暂存项。确认并写回后，改动才进入项目。
+
+支持 OpenAI、Anthropic、DeepSeek、通义千问、Gemini 等服务商预设，也可使用自定义兼容接口或本地 Ollama。封面工作台的图像模型单独配置。
 
 ## 🚀 功能概览
 
 <details open>
 <summary><b>📂 项目与资料</b></summary>
 
-- **项目中心**：创建、查看、编辑、删除小说项目
-- **新建项目向导**：填写题材、篇幅、简介，可调用 AI 生成首批设定与大纲
-- **创作记忆面板**：按分卷维护计划、进度、伏笔和素材，支持参考作品拆解
-- **知识中心**：沉淀项目事实、创作记忆、参考资料与风格分析结果
-- **技能系统**：支持启用内置 Skill，也支持为单项目导入额外 Skill 包
+- **新建项目与导入续写。** 从题材、篇幅和简介开始，也可以导入已有 TXT 正文，按需分析人物、关系和剧情，继续写下一章。
+- **创作记忆。** 按分卷维护计划、进度和创作素材。
+- **项目知识库与拆书知识库。** 整理项目事实、参考作品、拆书笔记和风格分析结果。
 
 </details>
 
 <details open>
 <summary><b>🌍 世界观与结构</b></summary>
 
-- **世界观 / 角色 / 组织 / 关系管理**：维护小说基础设定资产；世界观批量生成会将英文分类统一归一为中文分类
-- **关系图谱**：可视化角色关系与组织关联（Cytoscape）
-- **剧情大纲**：双栏交错时间线布局，按分卷组织剧情节点，支持拖拽排序与 AI 扩写
-- **剧情线索**：辅助维护伏笔、悬念和回收计划
+- 在角色图鉴、关系组织和世界观设定中维护项目资料，使用关系图谱查看角色与组织的关联。
+- 按分卷组织剧情大纲，支持拖拽排序和 AI 扩写。用「剧情线索」记录伏笔、悬念和回收计划。
 
 </details>
 
 <details open>
 <summary><b>✍️ 章节创作</b></summary>
 
-- **三栏布局**：目录树 + 正文编辑器 + AI 侧边栏
-- **按大纲新建章节**：新建章节时先选择大纲节点，自动带入标题、摘要、字数目标并建立绑定
-- **富文本编辑**：基于 TipTap，支持搜索替换、格式化、选区动作
-- **自动保存与历史版本**：编辑后自动落盘，支持手动快照与回滚
-- **阅读模式 / 专注模式**：以更接近成稿阅读的方式检查节奏
-- **字数目标**：按章节设置目标字数并跟踪完成度
-- **导出**：章节正文可导出为 `.txt` / `.docx`，工作区可导出 JSON 快照
+- **章节工作室。** 在目录、编辑器与章节助手之间切换。左侧目录可以收起，编辑区顶部可返回工作台。
+- **大纲与正文。** 可从大纲节点新建章节并带入标题、摘要、字数目标。正文支持富文本、搜索替换和选区操作。
+- **保存与导出。** 正文自动保存，可查看和恢复章节历史版本，也可导出为 `.txt` 或 `.docx`。
 
 </details>
 
 <details open>
 <summary><b>🤖 AI 辅助</b></summary>
 
-- 章节润色、续写、改写、节奏调整
-- 章节摘要生成、伏笔识别、后续剧情链生成
-- **章节初稿流程**：写作备忘 → 初稿 → 审计 → 自动修复 / 去 AI 味 / 写作日志，可按步骤配置
-- AI 初稿流式生成、场景规划、章节分析
-- **推理内容隔离**：兼容 MiniMax、DeepSeek、通义、Kimi、GLM 等模型的 reasoning 字段，并避免思考标记写入正文
-- **接口错误详情**：优先展示中转站返回的 `error` / `message` / `responseBody` 和 HTTP 状态码
-- 灵感发散包生成、参考作品深度拆解
-- **全局助手 v2**：跨项目资料检索、设定修改、审计沉淀和暂存变更审阅
-- **工作稿复查**：同一轮内可以连续改稿、重读并对比历史版本。此前轮次的待审阅提案可单独查看，确认写回后才会进入正文。
-- **长篇检索与核对**：可按章节范围追踪人物或道具的每处出现，查看字数和对白占比，分析设定修改影响，核对角色状态、时间线和伏笔。语义搜索依赖已建立的章节向量索引及可用的 Embedding 服务。
-- **世界状态维护**：全局助手可暂存六类世界状态的新增、修改和删除。按章回查时使用从 1 开始的章号。角色按快照回查，关系仅保留最近记录，倒计时不支持历史还原。
-- **Agent Loop 模式**：让模型按 Skill 索引与工具注册表循环思考，v2 可按对话自动匹配 Skills
-- **请求用量** 在 AI 日志的请求明细中查看每次调用的系统提示词、工具定义和工具结果字符数。助手按任务筛选工具，重复的长结果会引用先前的调用。字符数用于定位上下文开销，实际 Token 用量以模型服务返回的数据为准。
-- **任务进度面板**：统一查看正在运行与历史 AI 任务
+- **全局助手。** 围绕当前项目检索资料、点评章节、核对时间线和伏笔，或按要求暂存设定变更。助手按需查资料并复用同一轮的读取结果。补读失败或停止时可以继续查看已生成的回答。
+- **章节助手。** 结合当前章或选中的正文进行续写、润色和改写。暂存后可以继续读取本轮工作稿，核对修改是否符合要求。
+- **长篇核对与初稿。** 可按章节范围追踪人物或道具、检查设定冲突，也可按配置生成写作备忘、章节初稿和审计结果。语义搜索需要章节向量索引和可用的 Embedding 服务。
+- **技能选择。** 输入框旁可切换「自动匹配」「仅使用指定」或「不使用技能」。需要确认创作方向时，可在对话中选择或填写答案，再继续执行。
+- **AI 调用日志。** 点击标题栏的日志图标查看耗时、Token 用量、响应预览和模型请求明细。单条日志右上角的「导出」可以把该轮已记录的对话、上下文与工具结果保存为 JSON，便于排查问题。
 
 </details>
 
@@ -136,7 +105,7 @@ CharacterArc（弧光）不是"只会对话的 AI 壳子"，而是一套围绕�
 
 ## 📸 截图
 
-下面这组截图按实际创作流程排列，基本覆盖了弧光从项目管理、拆书沉淀、Skill 配置到章节写作和封面生成的主要体验。
+这些截图展示项目中心、拆书、技能配置、章节写作和封面工作台的常用界面。
 
 <table>
   <tr>
@@ -191,70 +160,24 @@ CharacterArc（弧光）不是"只会对话的 AI 壳子"，而是一套围绕�
 | AI 接入 | Vercel AI SDK（OpenAI / Anthropic）+ 本机 Codex CLI |
 | 文档解析 | mammoth (.docx)、marked (Markdown) |
 
-## 📋 环境要求
+## 🛠️ 开发与打包
 
-- **Node.js** 18+
-- **pnpm** 10+
-- **Windows / macOS**（打包需使用目标平台运行：Windows 打 NSIS，macOS 打 DMG/ZIP）
-
-## ⚡ 快速开始
+建议使用与仓库持续集成一致的 **Node.js 22** 和 **pnpm 10**。pnpm 的具体版本见 `package.json` 的 `packageManager`。
 
 ```bash
 # 安装依赖
-pnpm install
+pnpm install --frozen-lockfile
 
 # 启动开发环境（同时启动 Electron 主进程 + Vite 渲染进程）
 pnpm run dev
 
-# 类型检查 + 构建
+# 类型检查并构建
 pnpm run build
-
-# 打包 Windows 安装程序
-pnpm run dist:win
-
-# 打包 macOS 安装包（在 macOS 上运行）
-pnpm run dist:mac
 ```
 
-macOS 产物为 ad-hoc 签名、未公证的 `.dmg` / `.zip`，适合内部安装测试；正式分发给普通用户需要配置 Apple Developer 证书与 notarization。
+本机打包可在 Windows 上运行 `pnpm run dist:win`，在 macOS 上运行 `pnpm run dist:mac`，在 Linux 上运行 `pnpm run dist`。
 
-## 🍎 macOS 自动打包
-
-仓库内置 GitHub Actions 工作流 `.github/workflows/release.yml`：
-
-- `workflow_dispatch`：手动触发构建
-- `v*` tag push：版本标签触发构建
-- 相关打包配置变更的 PR：验证 macOS 打包
-
-工作流分别在 `macos-26` 与 `macos-26-intel` runner 上构建 Apple Silicon (`arm64`) 和 Intel (`x64`) 产物，并上传到 Actions artifacts。macOS runner 版本以 GitHub-hosted runners 当前提供的镜像标签为准；当前配置使用 ad-hoc 签名且未做公证。如需正式发布，需补充 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 等 secrets 并启用 Developer ID 签名/公证流程。
-
-### 🔑 配置 AI
-
-首次进入应用后，在「设置」面板中填写：
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <b>📝 文本生成</b>
-      <ul>
-        <li>支持维护多套接口配置，并在标题栏快速切换</li>
-        <li>Codex CLI：复用本机登录状态，无需 API Key；支持自动查找路径、拉取模型和设置推理强度</li>
-        <li>协议类型：OpenAI 兼容协议 / Anthropic 协议</li>
-        <li>Base URL（只需填域名或路径前缀，系统自动补全 /v1）</li>
-        <li>API Key</li>
-        <li>模型名称（支持从接口自动拉取）</li>
-        <li>OpenAI 兼容中转默认使用 Chat Completions；官方 OpenAI 使用 Responses API</li>
-        <li>思考内容是否可见取决于模型和中转站是否透传 reasoning 字段；正文落盘前会清理常见思考标记</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top">
-      <b>🖼️ 图像生成</b>（封面工作台使用）
-      <ul>
-        <li>图像模型、API Key、Base URL</li>
-      </ul>
-    </td>
-  </tr>
-</table>
+[发布工作流](.github/workflows/release.yml) 会为 Windows、macOS 和 Linux 构建 x64 与 arm64 安装包，通过版本标签或手动触发时汇总到 GitHub 草稿发布。当前 macOS 安装包使用 ad-hoc 签名，未做 Apple 公证。
 
 ## 📁 项目结构
 
@@ -272,12 +195,12 @@ CharacterArc/
 │   │   │   ├── runtime-v2/        # Assistant Runtime v2、暂存变更与上下文路由
 │   │   │   ├── skills/            # Skill 加载与匹配
 │   │   │   ├── tasks/             # 各 AI 任务 handler
-│   │   │   └── transport/         # 模型传输层（OpenAI 兼容 / Anthropic / 图像）
+│   │   │   ├── protocol-adapter.ts # 模型接口协议适配
+│   │   │   └── knowledge-retrieval.ts # 项目知识检索
 │   │   ├── index.ts               # 主进程入口
 │   │   ├── register-main-ipc.ts   # IPC 注册
 │   │   ├── window-manager.ts      # 窗口管理
-│   │   ├── workspace-store.ts     # SQLite 建表、迁移、快照读写
-│   │   └── knowledge-retrieval.ts # 章节调用前的本地知识检索
+│   │   └── workspace-store.ts     # SQLite 建表、迁移、快照读写
 │   ├── preload/                   # window.characterArc 桥接层
 │   └── shared/                    # 主进程/渲染层共享类型
 ├── renderer/
@@ -320,11 +243,11 @@ CharacterArc/
 └─────────────────────────────────────────────────────────┘
 ```
 
-> **数据流**：启动 → 主进程建窗 → 渲染层初始化 Store → 从 SQLite 加载工作区 → 用户编辑 → Pinia 更新 → 防抖写回 SQLite → AI 请求统一由主进程调用
+渲染层通过 IPC 读取工作区和保存修改。主进程负责 SQLite、AI 请求、资料检索与暂存变更。
 
 ## 🧰 内置 Skill 包
 
-应用当前在 `resources/skills/` 下内置 3 组、共 30 个 Skill。技能面板会按来源分组展示，开发版与打包版使用同一套目录结构；外部工具类技能按兼容性标记保留，不一定默认启用。
+应用在 [resources/skills/](resources/skills/) 下内置三组技能。技能面板按来源分组，能否在应用内执行取决于当前支持的工具。
 
 | 来源 | 数量 | 代表 Skill | 说明 |
 |---|---:|---|---|
@@ -367,18 +290,19 @@ CharacterArc/
 
 2026-11-27 已核对并同步第三方仓库默认分支：Oh Story `0.12.1`、Distilled Novel Toolbox `2.0.0`、Humanizer-zh `2026-09-23` 修订。精确提交、来源目录和本地适配记录见 [`resources/skills/upstream-lock.json`](resources/skills/upstream-lock.json)。同步时保留 CharacterArc 的 manifest 任务映射和启用策略；`style-fingerprint`、`style-fusion` 为本地维护技能，保留原样。Humanizer-zh 的小说替换词库仅作措辞参考，以新版技能的语义保留约束为准。
 
-在全局助手或章节助手中，可以要求“按这个 Skill 的流程引导我”。助手通过 `skill_workflow` 记录步骤，遇到尚未决定的选题、方案或关键方向时，通过 `skill_ask_user` 展示选择卡片并暂停。可选择已有选项或填写自定义回答，确认后从暂停步骤继续；问题、答案和此前已确认的决定会随会话保存。项目成果仍通过现有暂存区审阅写回，原技能的外部 CLI、文件目录和子代理流程需按当前宿主能力执行。
+在全局助手或章节助手中，可以要求按某个技能的流程执行。遇到待定的选题或关键方向时，可在对话卡片中选择或填写答案，确认后继续。已确认的选择随会话保存，项目改动通过暂存区审阅写回。
 
-自动模式优先依据本轮明确需求推荐技能，写作阶段和章节背景仅作辅助，不为凑满数量加载无关技能；模型也可从已启用且兼容的技能中按需补选，实际加载项会记录到本轮技能回执，并支持后续选择与续接。“仅使用指定”严格限制为所选技能，“不使用”关闭技能工具。用户明确说“不要使用某技能”时，本轮不推荐或加载该技能；停用和仅外部可用的技能始终不会被补选执行。
+「自动匹配」根据本轮需求从已启用且兼容的技能中选择，实际使用的技能会记录在对话里。「仅使用指定」只使用已选技能。「不使用技能」仍可正常对话和使用项目工具。
 
-## 💾 数据存储
+## 💾 本地数据与备份
 
 应用数据保存在 Electron 用户目录下：
 
-- 📊 **数据库**：`<userData>/data/workspace.db`（SQLite）
-- 📦 **项目 Skill**：`<userData>/project-skills/<project-scope>`
+- **工作区数据库**保存在 `<userData>/data/workspace.db`（SQLite）。可在设置中手动备份或回滚数据库。
+- **项目技能**保存在 `<userData>/project-skills/<project-scope>`。
+- **项目迁移**可通过项目设置导出或导入 `.carc` 归档。
 
-> 🔒 所有数据完全本地，不上传任何第三方服务。
+项目保存在本机。使用在线 AI 接口时，完成当前请求所需的提示词和项目资料会发送给你选用的模型服务。
 
 ## 🙏 鸣谢
 
