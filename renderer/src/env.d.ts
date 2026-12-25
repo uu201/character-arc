@@ -484,6 +484,12 @@ declare global {
         canceled: boolean
         filePath?: string
       }>
+      exportAiRunLog: (payload: { run: unknown; projectTitle?: string; taskLabel?: string }) => Promise<{
+        success: boolean
+        canceled: boolean
+        availability?: 'summary-only' | 'saved-conversation' | 'saved-requests'
+        error?: string
+      }>
       exportProjectArchive: (payload: { projectId: string; projectTitle?: string }) => Promise<{
         success: boolean
         canceled: boolean

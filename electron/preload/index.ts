@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('characterArc', {
   pickContinuationNovel: () => ipcRenderer.invoke('characterarc:pick-continuation-novel'),
   /** 将当前项目导出为 JSON 文件 */
   exportJson: (payload: unknown) => ipcRenderer.invoke('characterarc:export-json', toIpcPayload(payload)),
+  exportAiRunLog: (payload: unknown) => ipcRenderer.invoke('characterarc:export-ai-run-log', toIpcPayload(payload)),
   /** 将当前项目导出为 .carc 项目归档包 */
   exportProjectArchive: (payload: unknown) => ipcRenderer.invoke('characterarc:export-project-archive', toIpcPayload(payload)),
   /** 选择并预览 .carc 项目归档包 */

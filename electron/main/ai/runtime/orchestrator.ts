@@ -24,7 +24,8 @@ import { logPrompt, logResponse, logSelection, logError } from './logging'
 import { buildRepairPrompt } from '../prompts/repair'
 import { extractJsonObject } from '../tasks/base'
 import { runAgentTask } from '../agent'
-import { ensureWorkspaceDb } from '../../workspace-store'
+import { ensureWorkspaceDb, getWorkspaceDbIfInitialized } from '../../workspace-store'
+import { captureAiTaskRequests } from '../run-log-export'
 import { buildStoryStateContext, formatStoryStateForPrompt, applyStateDelta, hasStateDeltaContent, normalizeStateDelta } from '../../story-state-store'
 import type { StateDelta } from '../../story-state-store'
 import { indexChapterSegments } from '../knowledge-retrieval'
@@ -129,6 +130,8 @@ export async function runAiTask(
   }
 
   logPrompt('REQUEST', settings, prompt, task.task, usedSkillIds)
+  const capture = captureAiTaskRequests(getWorkspaceDbIfInitialized, settings, maxTokens)
+  const initialRequest = capture.request('initial', prompt)
 
   const requestStartedAt = Date.now()
   let totalUsage: AiRunUsage | undefined
@@ -143,6 +146,7 @@ export async function runAiTask(
     )
     totalUsage = addAiRunUsage(totalUsage, generation.usage)
     let rawText = resolveStructuredGenerationText(generation, Boolean(structuredSchema))
+    initialRequest.response = rawText
     logResponse('REQUEST', settings, task.task, rawText, Date.now() - requestStartedAt, { usedSkills: usedSkillIds })
     let result: AiTaskResult
     let normalizeFailed = false
@@ -164,6 +168,7 @@ export async function runAiTask(
         const repairPromptPair = buildRepairPrompt(prompt.system, prompt.user, rawText, validationErrors)
         logPrompt(`REPAIR_${attempt}`, settings, repairPromptPair, task.task, usedSkillIds)
         const repairStartedAt = Date.now()
+        const repairRequest = capture.request('repair', repairPromptPair)
         generation = await aiGenerateTextWithUsage(
           settings,
           repairPromptPair,
@@ -173,6 +178,7 @@ export async function runAiTask(
         )
         totalUsage = addAiRunUsage(totalUsage, generation.usage)
         rawText = resolveStructuredGenerationText(generation, Boolean(structuredSchema))
+        repairRequest.response = rawText
         logResponse(`REPAIR_${attempt}`, settings, task.task, rawText, Date.now() - repairStartedAt, { usedSkills: usedSkillIds })
         normalizeFailed = false
         try {
@@ -207,7 +213,7 @@ export async function runAiTask(
     const finishedAt = new Date().toISOString()
     return {
       result,
-      meta: buildRunMeta(
+      meta: capture.finalize(buildRunMeta(
         task.task,
         projectId,
         String(task.context.chapterId ?? '').trim() || undefined,
@@ -222,14 +228,14 @@ export async function runAiTask(
         buildResponsePreview(result),
         '',
         clientKey
-      )
+      ))
     }
   } catch (error) {
     const finishedAt = new Date().toISOString()
     const message = formatAiErrorMessage(error, 'AI 调用失败')
     logError('REQUEST', settings, task.task, error, Date.now() - requestStartedAt, { usedSkills: usedSkillIds })
     throw Object.assign(new Error(message), {
-      aiRunMeta: buildRunMeta(
+      aiRunMeta: capture.finalize(buildRunMeta(
         task.task,
         projectId,
         String(task.context.chapterId ?? '').trim() || undefined,
@@ -244,7 +250,7 @@ export async function runAiTask(
         '',
         message,
         clientKey
-      )
+      ))
     })
   }
 }
@@ -300,6 +306,8 @@ export async function streamAiTask(
   }
 
   logPrompt('STREAM', settings, prompt, task.task, usedSkillIds)
+  const capture = captureAiTaskRequests(getWorkspaceDbIfInitialized, settings, maxTokens)
+  const initialRequest = capture.request('initial', prompt)
   const requestStartedAt = Date.now()
   let totalUsage: AiRunUsage | undefined
 
@@ -311,6 +319,7 @@ export async function streamAiTask(
         })
     totalUsage = addAiRunUsage(totalUsage, generation.usage)
     let rawText = resolveStructuredGenerationText(generation, Boolean(structuredSchema))
+    initialRequest.response = rawText
     logResponse('STREAM', settings, task.task, rawText, Date.now() - requestStartedAt, { usedSkills: usedSkillIds })
     let result: AiTaskResult
     let normalizeFailed = false
@@ -332,6 +341,7 @@ export async function streamAiTask(
         : ['JSON 解析失败或结构不完整']
       const repairPromptPair = buildRepairPrompt(prompt.system, prompt.user, rawText, validationErrors)
       logPrompt('STREAM_REPAIR', settings, repairPromptPair, task.task, usedSkillIds)
+      const repairRequest = capture.request('repair', repairPromptPair)
       const repairStartedAt = Date.now()
       generation = await aiGenerateTextWithUsage(
         settings,
@@ -342,6 +352,7 @@ export async function streamAiTask(
       )
       totalUsage = addAiRunUsage(totalUsage, generation.usage)
       rawText = resolveStructuredGenerationText(generation, Boolean(structuredSchema))
+      repairRequest.response = rawText
       logResponse('STREAM_REPAIR', settings, task.task, rawText, Date.now() - repairStartedAt, { usedSkills: usedSkillIds })
       result = taskHandler.normalize(rawText, task.context)
       repairTriggered = true
@@ -365,7 +376,7 @@ export async function streamAiTask(
 
     return {
       result,
-      meta: buildRunMeta(
+      meta: capture.finalize(buildRunMeta(
         task.task,
         projectId,
         String(task.context.chapterId ?? '').trim() || undefined,
@@ -380,7 +391,7 @@ export async function streamAiTask(
         buildResponsePreview(result),
         '',
         clientKey
-      )
+      ))
     }
   } catch (error) {
     const finishedAt = new Date().toISOString()
@@ -390,7 +401,7 @@ export async function streamAiTask(
       logError('STREAM', settings, task.task, error, Date.now() - requestStartedAt, { usedSkills: usedSkillIds })
     }
     throw Object.assign(new Error(message || 'AI 流式调用失败'), {
-      aiRunMeta: buildRunMeta(
+      aiRunMeta: capture.finalize(buildRunMeta(
         task.task,
         projectId,
         String(task.context.chapterId ?? '').trim() || undefined,
@@ -405,7 +416,7 @@ export async function streamAiTask(
         '',
         message,
         clientKey
-      )
+      ))
     })
   }
 }

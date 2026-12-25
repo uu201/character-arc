@@ -77,6 +77,7 @@ export interface AgentLoopRunOptions {
    * IPC 层用它把 AbortController 注册到 activeTurns，实现 TURN_CANCEL。
    */
   onTurnCreated?: (turnId: string) => void
+  onInvocation?: (invocation: AssistantInvocationContext) => void
   skillPlan?: { mode: SkillUseMode; items: SkillExecutionReceiptItem[] }
   resumeTask?: AssistantTaskCheckpoint
   batchGoals?: BatchGoals
@@ -101,6 +102,15 @@ export interface AgentLoopRunResult {
 export type EventEmitter = (evt: AssistantEventPush) => void
 export type RunAgentImpl = (params: RunAgentParams) => Promise<RunAgentResult>
 export type ToolUseErrorClassifier = (error: unknown) => boolean
+
+export type AssistantInvocationContext = {
+  phase: 'initial' | 'recovery'
+  systemPrompt: string
+  userPrompt: string
+  maxSteps?: number
+  maxTokens?: number
+  tools?: Tool['definition'][]
+}
 
 const STREAM_EVENT_FLUSH_MS = 50
 
@@ -408,6 +418,17 @@ export class AgentLoopCore {
 
     const stream = this.buildHandlers(sessionId, turnId, toolCalls, options.signal)
     let recoveryStreamStart: number | undefined
+    const invoke = (params: RunAgentParams, phase: AssistantInvocationContext['phase']) => {
+      options.onInvocation?.({
+        phase,
+        systemPrompt: params.systemPrompt,
+        userPrompt: params.userPrompt,
+        maxSteps: params.maxSteps,
+        maxTokens: params.maxTokens,
+        ...(phase === 'initial' ? { tools: params.tools.map((tool) => tool.definition) } : {})
+      })
+      return this.runAgentImpl(params)
+    }
 
     try {
       if (options.signal.aborted) throw new Error('aborted')
@@ -429,7 +450,7 @@ export class AgentLoopCore {
         maxSteps: options.maxSteps ?? options.surface.maxSteps,
         shouldStop: () => Boolean(pendingQuestion)
       }
-      let result = await this.runAgentImpl(params)
+      let result = await invoke(params, 'initial')
       if (options.signal.aborted) throw new Error('aborted')
       const streamedReply = stream.getText().trim()
       finalText = pendingReply(streamedReply ? streamedReply + '\n\n' : '') ?? result.finalText
@@ -468,13 +489,13 @@ export class AgentLoopCore {
         if (!hasUnread) stream.handlers.onTextDelta(notice)
         const traceCount = toolCalls.length
         recoveryStreamStart = stream.getText().length
-        const recovery = await this.runAgentImpl({
+        const recovery = await invoke({
           ...params,
           maxSteps: remainingSteps,
           requestPhase: missingStaging || hasPendingTask || planGap ? 'staging-recovery' : params.requestPhase,
           systemPrompt: missingStaging && !planGap && !hasPendingTask ? `${params.systemPrompt}\n\n${STAGING_RECOVERY_INSTRUCTION}` : params.systemPrompt,
           userPrompt: `${params.userPrompt}\n\n【上一轮答复（以实际暂存记录为准）】\n${finalText}\n\n【本轮实际工具结果（可能截断，可重新读取）】\n${observations.join('\n').slice(-24000)}\n\n${recoveryInstruction}`
-        })
+        }, 'recovery')
         if (options.signal.aborted) throw new Error('aborted')
         const recoveryPrefix = hasUnread ? (finalText ? finalText + '\n\n' : '') : planGap ? '' : finalText + notice
         recoveryReply = hasUnread && recovery.finalText.trim() === finalText.trim() ? '' : recovery.finalText

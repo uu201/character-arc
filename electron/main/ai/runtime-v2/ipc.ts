@@ -39,6 +39,7 @@ import { buildRunMeta } from '../runtime/run-meta'
 import type { ConversationManager } from './conversation-manager'
 import { stagedChangesStore, type StagedChangeCommitter, type StagedChangeReference } from './staged-changes-store'
 import { AgentLoop, type AgentLoopRunResult, type ToolFactory } from './agent-loop'
+import type { AssistantInvocationContext } from './agent-loop-core'
 import { configureRuntimeState, getSharedConversation } from './state'
 import { finalizeCommitBatch } from './commit-result'
 import type { EvidenceLedger } from './evidence-ledger'
@@ -173,7 +174,7 @@ function emitTurnRunLog(params: {
   emit({
     projectId: params.session.projectId,
     meta: {
-      id: randomUUID(),
+      id: params.result.turnId,
       ...meta,
       toolCalls: params.result.toolCalls,
       agentIterations: params.result.agentIterations,
@@ -198,12 +199,23 @@ function persistTurnRuntimeState(params: {
   ledger: ReturnType<EvidenceLedger['snapshot']>
   resumable: boolean
   waitingForUser?: boolean
+  requestContext: AssistantInvocationContext[]
+  scopeRef?: string
+  settings: AppSettings
 }): void {
+  const { temperature, topP, presencePenalty, frequencyPenalty } = params.settings
   params.conversation.upsertTurnState({
     turnId: params.turnId,
     sessionId: params.sessionId,
     phase: params.waitingForUser ? 'awaiting-user-input' : params.resumable ? 'awaiting-continue' : 'done',
-    planJson: JSON.stringify(params.runtimePlan),
+    planJson: JSON.stringify({
+      ...params.runtimePlan,
+      exportContext: {
+        scopeRef: params.scopeRef,
+        sampling: { temperature, topP, presencePenalty, frequencyPenalty },
+        invocations: params.requestContext
+      }
+    }),
     ledgerJson: JSON.stringify(params.ledger),
     resumable: params.resumable,
     continuationPrompt: params.resumable ? params.runtimePlan.continuationPrompt : ''
@@ -419,6 +431,7 @@ function registerTurnHandlers(): void {
         }
 
         const loop = new AgentLoop(cm, stagedChangesStore, emitter)
+        const requestContext: AssistantInvocationContext[] = []
         const result = await loop.run({
           session,
           surface: payload.surface,
@@ -440,6 +453,7 @@ function registerTurnHandlers(): void {
           maxSteps: plan.maxSteps ?? payload.surface.maxSteps,
           maxOutputTokens: plan.maxOutputTokens,
           skillPlan: plan.skillPlan,
+          onInvocation: (invocation) => requestContext.push(invocation),
           onTurnCreated: (turnId) => {
             activeTurn.turnId = turnId
             registerActiveKey(turnId)
@@ -466,7 +480,10 @@ function registerTurnHandlers(): void {
           runtimePlan: plan.runtimePlan,
           ledger: ledgerSnapshot,
           resumable,
-          waitingForUser: result.waitingForUser
+          waitingForUser: result.waitingForUser,
+          requestContext,
+          scopeRef: normalizedPayload.scopeRef ?? session.scopeRef,
+          settings: plan.settings
         })
         if (resumable) {
           const pendingSteps = result.taskCheckpoint?.steps.filter((step) => step.status === 'pending') ?? []

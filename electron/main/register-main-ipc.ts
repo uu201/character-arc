@@ -16,6 +16,7 @@ import {
 
 import type { AiTaskPayload, ReferenceStyleAnalysisResult, ReferenceStyleChunkResult } from './ai/shared-types'
 import { runAiTask } from './ai/runtime'
+import { buildAiRunExport, getAiRunExportFilename } from './ai/run-log-export'
 import { indexReferenceNovel } from './ai/knowledge-retrieval'
 import { refreshRegistry as refreshSkillRegistry, toScanEntries as skillScanEntries, toContextEntries as skillContextEntries } from './ai/skills'
 import { getProjectSkillsDirPath as getSkillsDirPath } from './ai/skills/discovery'
@@ -44,7 +45,7 @@ import {
   type ProjectArchiveImportMode,
   type ProjectArchiveModule
 } from './archive/project-archive'
-import type { WorkspacePayload } from './workspace-types'
+import type { WorkspaceAiRunRecord, WorkspacePayload } from './workspace-types'
 import type { WindowManager } from './window-manager'
 
 type ReferenceNovelImportRequest = {
@@ -325,6 +326,30 @@ export function registerMainIpcHandlers(deps: RegisterMainIpcHandlersDeps): void
       success: true,
       canceled: false,
       filePath: result.filePath
+    }
+  })
+
+  ipcMain.handle('characterarc:export-ai-run-log', async (event, request: {
+    run: WorkspaceAiRunRecord
+    projectTitle?: string
+    taskLabel?: string
+  }) => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window) return { success: false, canceled: true }
+    const run = request?.run
+    if (!run || typeof run.id !== 'string' || !run.id) return { success: false, canceled: false, error: '日志记录无效。' }
+    try {
+      const data = buildAiRunExport(await deps.ensureWorkspaceDb(), run)
+      const result = await dialog.showSaveDialog(window, {
+        title: '导出 AI 调用日志',
+        defaultPath: getAiRunExportFilename(run, request),
+        filters: [{ name: 'JSON 文件', extensions: ['json'] }]
+      })
+      if (result.canceled || !result.filePath) return { success: false, canceled: true }
+      await writeFile(result.filePath, JSON.stringify(data, null, 2) + '\n', 'utf8')
+      return { success: true, canceled: false, availability: data.availability }
+    } catch {
+      return { success: false, canceled: false, error: '无法导出这条 AI 调用日志。' }
     }
   })
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { registerHooks } from 'node:module'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 
 // 与打包器一致地解析运行时代码中的别名和省略扩展名的导入。
@@ -17,6 +18,8 @@ registerHooks({
   }
 })
 const { AgentLoopCore } = await import('./agent-loop-core.ts')
+const { ConversationManager, initAssistantRuntimeSchema } = await import('./conversation-manager.ts')
+const { buildAiRunExport, captureAiTaskRequests, getAiRunExportFilename } = await import('../run-log-export.ts')
 const { createEvidenceLedger, wrapToolsWithRuntimeBudget } = await import('./evidence-ledger.ts')
 const { createRuntimePlan } = await import('./planner.ts')
 const { TaskCheckpoint, readTaskCheckpoint } = await import('./task-checkpoint.ts')
@@ -57,6 +60,66 @@ function makeConversation() {
     }
   }
 }
+
+test('导出按运行 ID 关联同一轮对话、执行上下文和工具结果', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY); INSERT INTO projects VALUES ('p1')")
+  initAssistantRuntimeSchema(db)
+  const cm = new ConversationManager(db)
+  const session = cm.createSession({ projectId: 'p1', surfaceId: 'global-page', title: '测试会话' })
+  const turn = cm.createTurn({ sessionId: session.id, userMessage: '核对雨城规则' })
+  cm.appendEvent(turn.id, { kind: 'tool_result', seq: 0, toolUseId: 'read-1', content: '规则来源全文' })
+  cm.appendEvent(turn.id, { kind: 'reasoning', seq: 0, delta: '内部分析' })
+  cm.appendEvent(turn.id, { kind: 'done', seq: 0, content: '第一轮完整答复' })
+  cm.updateTurnStatus(turn.id, 'done', '第一轮完整答复')
+  const newer = cm.createTurn({ sessionId: session.id, userMessage: '另一轮' })
+  cm.updateTurnStatus(newer.id, 'done', '另一轮答复')
+  const request = { phase: 'initial', systemPrompt: '旧版设定上下文', userPrompt: '核对雨城规则' }
+  cm.upsertTurnState({ turnId: turn.id, sessionId: session.id, phase: 'done', ledgerJson: '{"readCalls":1}',
+    planJson: JSON.stringify({ intent: 'chat', exportContext: { invocations: [request] } }), resumable: false })
+  const log = { id: turn.id, projectId: 'p1', task: 'global-assistant', status: 'success',
+    startedAt: '2000-01-01', finishedAt: '2099-01-01', responsePreview: '第一轮完整答复' }
+  const data = buildAiRunExport(db, log)
+  assert.equal(data.availability, 'saved-requests')
+  assert.equal(data.conversation.userMessage, '核对雨城规则')
+  assert.equal(data.conversation.assistantMessage, '第一轮完整答复')
+  assert.deepEqual(data.context.request.invocations, [request])
+  assert.deepEqual(data.events.map((event) => event.kind), ['tool_result', 'done'])
+  assert.equal(data.events[0].data.content, '规则来源全文')
+  assert.equal(buildAiRunExport(db, { ...log, projectId: 'wrong' }).availability, 'summary-only')
+
+  db.prepare('UPDATE assistant_turn_states SET plan_json = ? WHERE turn_id = ?').run('{"intent":"chat"}', turn.id)
+  assert.equal(buildAiRunExport(db, { ...log, id: 'legacy' }).availability, 'saved-conversation')
+  cm.appendEvent(newer.id, { kind: 'done', seq: 0, content: '第一轮完整答复' })
+  cm.updateTurnStatus(newer.id, 'done', '第一轮完整答复')
+  assert.equal(buildAiRunExport(db, { ...log, id: 'ambiguous' }).availability, 'summary-only')
+})
+
+test('普通任务导出关联原始请求与修复阶段，模型连接配置不进入文件', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec('CREATE TABLE ai_run_export_contexts (run_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, context_json TEXT NOT NULL)')
+  const capture = captureAiTaskRequests(() => db, { temperature: 0.5, apiKey: 'unused-test-secret' }, 800)
+  capture.request('initial', { system: '生成设定', user: '人物要求' }).response = '结构错误'
+  capture.request('repair', { system: '修复结构', user: '原始输出' }).response = '修复结果'
+  const run = capture.finalize({ projectId: 'p1', task: 'character-card' })
+  const data = buildAiRunExport(db, run)
+  assert.equal(data.availability, 'saved-requests')
+  assert.deepEqual(data.context.requests.map(({ phase, response }) => [phase, response]),
+    [['initial', '结构错误'], ['repair', '修复结果']])
+  assert.equal(data.context.maxTokens, 800)
+  assert.doesNotMatch(JSON.stringify(data), /unused-test-secret|apiKey/)
+})
+
+test('日志文件名使用调用时间与显示标签，并清理非法字符', () => {
+  const startedAt = new Date(2026, 11, 22, 16, 59, 42).toISOString()
+  const run = { id: 'run-916c12', task: 'global-assistant', startedAt }
+  assert.equal(getAiRunExportFilename(run, { projectTitle: '武动/苍穹', taskLabel: '全局助理' }),
+    'AI日志_2026-12-22_16-59-42_武动-苍穹_全局助理_916c12.json')
+  assert.equal(getAiRunExportFilename({ ...run, startedAt: '', finishedAt: startedAt }),
+    'AI日志_2026-12-22_16-59-42_global-assistant_916c12.json')
+})
 
 test('长对话限制历史体积，保留最近决定和独立任务检查点',async () => {
   const history=Array.from({length:24},(_,i)=>({id:String(i),status:'done',userMessage:'请求'+i+'甲'.repeat(7000),

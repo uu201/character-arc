@@ -364,6 +364,12 @@ export async function ensureWorkspaceDb(options: {
       sort_order INTEGER NOT NULL
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS ai_run_export_contexts (
+      run_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      context_json TEXT NOT NULL
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS workflow_documents (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,

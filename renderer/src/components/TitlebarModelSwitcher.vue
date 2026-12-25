@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BookOpen, ChevronDown, Clock3, Cpu, Layers, MessageSquareText, RefreshCw, ScrollText, Timer } from 'lucide-vue-next'
-import { NModal, NSelect, NTag } from 'naive-ui'
+import { BookOpen, ChevronDown, Clock3, Cpu, Download, Layers, MessageSquareText, RefreshCw, ScrollText, Timer } from 'lucide-vue-next'
+import { NButton, NModal, NSelect, NTag, useMessage } from 'naive-ui'
 import AiLogRequestTable from './AiLogRequestTable.vue'
 import AiLogResponsePreview from './AiLogResponsePreview.vue'
 import { useAppStore } from '@/stores/app'
@@ -11,11 +11,35 @@ import { toIpcPayload } from '@/utils/ipcPayload'
 import type { AiRunRecord } from '@/types/app'
 
 const appStore = useAppStore()
+const message = useMessage()
 const isFetchingModels = ref(false)
 const fetchedModels = ref<Array<{ id: string }>>([])
 const logVisible = ref(false)
 const LOG_PAGE_SIZE = 30
 const visibleLogCount = ref(LOG_PAGE_SIZE)
+const exportingRunId = ref<string | null>(null)
+
+async function exportRunLog(run: AiRunRecord, projectTitle: string, taskLabel: string): Promise<void> {
+  if (exportingRunId.value) return
+  exportingRunId.value = run.id
+  try {
+    const result = await window.characterArc.exportAiRunLog(toIpcPayload({ run, projectTitle, taskLabel }))
+    if (result.canceled) return
+    if (!result.success) {
+      message.error(result.error || '无法导出这条 AI 调用日志。')
+    } else if (result.availability === 'summary-only') {
+      message.warning('已导出日志摘要。这条记录缺少可关联的对话或上下文。')
+    } else if (result.availability === 'saved-conversation') {
+      message.warning('已导出对话和事件。这条记录未保存完整请求上下文。')
+    } else {
+      message.success('已导出 AI 调用日志。')
+    }
+  } catch {
+    message.error('无法导出这条 AI 调用日志。')
+  } finally {
+    exportingRunId.value = null
+  }
+}
 
 const profileOptions = computed(() =>
   appStore.appSettings.aiProfiles.map(p => ({ label: p.name, value: p.id }))
@@ -295,7 +319,20 @@ function loadMoreAiRunLogs(): void {
             {{ statusMeta[item.run.status]?.label || item.run.status }}
           </n-tag>
           <span class="ai-log-card__run-id" :title="item.run.id">#{{ item.run.id.slice(-6) }}</span>
-          <span class="ai-log-card__time"><Clock3 :size="13" />开始 {{ item.startedAt }}</span>
+          <div class="ai-log-card__actions">
+            <span class="ai-log-card__time"><Clock3 :size="13" />开始 {{ item.startedAt }}</span>
+            <n-button
+              size="tiny"
+              secondary
+              :loading="exportingRunId === item.run.id"
+              :disabled="exportingRunId !== null && exportingRunId !== item.run.id"
+              title="导出这条日志及已记录的对话和上下文"
+              @click="exportRunLog(item.run, item.projectTitle, item.taskLabel)"
+            >
+              <template #icon><Download :size="14" /></template>
+              导出
+            </n-button>
+          </div>
         </div>
 
         <div class="ai-log-card__meta">
@@ -472,6 +509,14 @@ function loadMoreAiRunLogs(): void {
 
 .ai-log-card__head {
   gap: 8px;
+}
+
+.ai-log-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .ai-log-card__head strong {
